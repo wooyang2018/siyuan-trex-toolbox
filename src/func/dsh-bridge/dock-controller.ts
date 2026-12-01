@@ -12,6 +12,7 @@ import { buildDockLayout, type DockLayout } from './dock-layout';
 import { injectTextToWebview, injectTextToWebviewComposer } from './inject-text';
 import type { DshEndpoint } from './dsh-token';
 import { captureSelectedText } from './drag-payload';
+import { formatBlockReference, readBlockMeta, type BlockMeta } from './block-payload';
 
 // ===== 与 index.tsx 共享的接口（避免循环依赖） =====
 
@@ -25,9 +26,16 @@ export interface PromptPreset {
     template: string;
 }
 
+/** 拖整块时插入什么 */
+export type BlockDragPayload = 'meta' | 'markdown';
+
 export interface DockConfig {
     prompts: PromptPreset[];
     promptBarOpen: boolean;
+    /** meta：只插一行块引用；markdown：插整块 Markdown（旧行为） */
+    blockDragPayload: BlockDragPayload;
+    /** meta 模式的模板，支持 {id} {type} {doc} {anchor} */
+    blockRefTemplate: string;
 }
 
 /** 由调用方注入的副作用：避免本文件直接耦合 plugin/IO 层 */
@@ -40,6 +48,8 @@ export interface DockDeps {
     blockIdFromElement: (target: EventTarget | null) => string | null;
     /** 从 DataTransfer 提取思源块 ID */
     blockIdFromTransfer: (dt: DataTransfer | null) => string | null;
+    /** 当前活动文档 ID（meta 引用的 doc 字段） */
+    currentDocId: () => string;
     /** 配置变更后持久化（用于 promptBarOpen 等 dock 内部修改） */
     saveConfig: () => void;
     /** 是否使用 webview（Electron 桌面端）；否则使用 iframe */
@@ -76,8 +86,10 @@ export class DockController {
     // ── 拖拽状态 ──
     private dragDepth = 0;
     private activeDragId: string | null = null;
-    /** 本次拖动携带的选中文本；为空表示发整块 Markdown */
+    /** 本次拖动携带的选中文本；为空表示拖的是整块 */
     private activeDragText = '';
+    /** 本次拖动目标的块信息；drop 时同步生成 meta 引用，不再取整块正文 */
+    private activeDragMeta: BlockMeta | null = null;
 
     // ── 认证状态 ──
     /** 当前页面是否停在 DSH 的 401 认证页 */
@@ -141,6 +153,8 @@ export class DockController {
 
         this.hideDrop();
         this.activeDragId = null;
+        this.activeDragText = '';
+        this.activeDragMeta = null;
         this.destroyMedia();
     }
 
@@ -307,14 +321,14 @@ export class DockController {
         if (state === 'auth') {
             authTitleEl.textContent = 'DeepSeek Harness 还没接上';
             authDetailEl.innerHTML =
-                '到「插件设置 → DeepSeek Harness 侧边栏 → 接入 DeepSeek Harness」做一次接入，' +
+                '到「插件设置 → AI 侧边栏 → 接入 DeepSeek Harness」做一次接入，' +
                 '之后侧栏会自动拿到地址。<br>（接入需要先退出 DeepSeek Harness）';
             authOpenBtn.style.display = '';
         } else if (state === 'missing') {
             authTitleEl.textContent = '还没有拿到 DeepSeek Harness 的地址';
             authDetailEl.innerHTML =
                 '先确认 DeepSeek Harness 已启动、并且加载了 <code>siyuan-web-url</code> 行；<br>' +
-                '若尚未接入，到「插件设置 → DeepSeek Harness 侧边栏 → 接入 DeepSeek Harness」完成一次接入。';
+                '若尚未接入，到「插件设置 → AI 侧边栏 → 接入 DeepSeek Harness」完成一次接入。';
             // 没有地址时「用浏览器打开」无意义
             authOpenBtn.style.display = 'none';
         }
@@ -397,16 +411,19 @@ export class DockController {
     /** 根据 useWebview 更新拖拽提示文案 */
     private updateDropHint = (): void => {
         const { dropHint } = this.layout;
+        const blockHint = this.cfg.blockDragPayload === 'markdown'
+            ? '拖块发整块 Markdown'
+            : '拖块只发一行块引用（含块 ID）';
         if (this.deps.useWebview) {
             dropHint.innerHTML =
                 `<span style="font-size:22px;">📝</span>
-                 <span>松开鼠标，把选中文本或块内容插入光标处</span>
-                 <span style="font-size:11px;opacity:0.7;">（拖选区只发选区，拖块发整块 Markdown）</span>`;
+                 <span>松开鼠标，把选中文本或块引用插入光标处</span>
+                 <span style="font-size:11px;opacity:0.7;">（拖选区只发选区，${blockHint}）</span>`;
         } else {
             dropHint.innerHTML =
                 `<span style="font-size:22px;">📋</span>
-                 <span>松开鼠标，把选中文本或块内容复制到剪贴板</span>
-                 <span style="font-size:11px;opacity:0.7;">在 DSH 输入框中 Ctrl+V 粘贴即可</span>`;
+                 <span>松开鼠标，把选中文本或块引用复制到剪贴板</span>
+                 <span style="font-size:11px;opacity:0.7;">在 DSH 输入框中 Ctrl+V 粘贴即可（${blockHint}）</span>`;
         }
     };
 
@@ -439,26 +456,36 @@ export class DockController {
             e.stopPropagation();
             const blockId = this.activeDragId;
             const draggedText = this.activeDragText;
+            const meta = this.activeDragMeta;
             this.hideDrop();
             this.activeDragId = null;
             this.activeDragText = '';
+            this.activeDragMeta = null;
             if (!blockId) return;
 
-            // 拖的是选区就发选区；否则取整块的 Markdown
+            // 拖的是选区就发选区；拖整块默认只发一行 meta 引用（正文交给 DSH 自己取）
             let textToInsert = draggedText;
+            let label = '已插入选中文本';
             if (!textToInsert) {
-                showMessage('正在获取块内容...', 1500, 'info');
-                try {
-                    textToInsert = await this.deps.fetchBlockContent(blockId);
-                } catch {
-                    textToInsert = blockId; // 降级为块 ID
+                if (this.cfg.blockDragPayload === 'markdown') {
+                    showMessage('正在获取块内容...', 1500, 'info');
+                    try {
+                        textToInsert = await this.deps.fetchBlockContent(blockId);
+                    } catch {
+                        textToInsert = blockId; // 降级为块 ID
+                    }
+                    label = '块内容已插入';
+                } else {
+                    // meta 在 dragstart 就取好了，drop 时同步出结果，不多一次网络往返
+                    textToInsert = formatBlockReference(meta, this.cfg.blockRefTemplate) || blockId;
+                    label = '块引用已插入';
                 }
             }
 
             if (this.deps.useWebview && this.media) {
                 const result = await injectTextToWebview(this.media, textToInsert, e.clientX, e.clientY);
                 if (result === 'ok') {
-                    showMessage(draggedText ? '已插入选中文本' : '块内容已插入', 1500, 'info');
+                    showMessage(label, 1500, 'info');
                 } else {
                     this.deps.copyToClipboard(textToInsert);
                     showMessage('未找到输入框，已复制到剪贴板', 3000, 'info');
@@ -471,15 +498,29 @@ export class DockController {
     }
 
     private onDragStart = (e: DragEvent): void => {
-        const id = this.deps.blockIdFromElement(e.target) ?? this.deps.blockIdFromTransfer(e.dataTransfer);
+        const target = e.target;
+        const blockEl = target instanceof Element ? target.closest('[data-node-id]') : null;
+        // meta 与块 ID 一起在 dragstart 定下来；drop 之后选区/DOM 都可能已经变了
+        let meta = readBlockMeta(blockEl, this.deps.currentDocId());
+        const id = meta?.id
+            ?? this.deps.blockIdFromElement(target)
+            ?? this.deps.blockIdFromTransfer(e.dataTransfer);
+        if (meta && id && meta.id !== id) meta = null;
+        // 从块标 / 图片手柄起拖时，拖动目标可能在块元素之外（gutter 是覆盖层），
+        // 这时按 dataTransfer 里的 ID 回查一次，避免退化成光秃秃一个 ID
+        if (!meta && id) {
+            try { meta = readBlockMeta(document.querySelector(`[data-node-id="${id}"]`), this.deps.currentDocId()); } catch { meta = null; }
+        }
         if (!id || !e.dataTransfer) {
             this.activeDragId = null;
             this.activeDragText = '';
+            this.activeDragMeta = null;
             return;
         }
         this.activeDragId = id;
+        this.activeDragMeta = meta && meta.id === id ? meta : null;
         // 先取选区再写 dataTransfer，避免任何顺序上的意外
-        this.activeDragText = captureSelectedText(window.getSelection(), e.target);
+        this.activeDragText = captureSelectedText(window.getSelection(), target);
         try {
             e.dataTransfer.setData('text/plain', id);
             e.dataTransfer.setData(BLOCK_ID_TEXT_TYPE, id);
@@ -493,6 +534,7 @@ export class DockController {
     private onDragEnd = (): void => {
         this.activeDragId = null;
         this.activeDragText = '';
+        this.activeDragMeta = null;
         this.hideDrop();
         // hideDrop 内已恢复 pointer-events
     };
@@ -513,6 +555,7 @@ export class DockController {
         this.hideDrop();
         this.activeDragId = null;
         this.activeDragText = '';
+        this.activeDragMeta = null;
     };
 
     private bindGlobalDrag(): void {

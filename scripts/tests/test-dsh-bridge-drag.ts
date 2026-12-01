@@ -62,4 +62,24 @@ console.log('\n\x1b[1m▸ 抛异常时安全返回空\x1b[0m');
     check('返回空串', captureSelectedText(throwing, target), '');
 }
 
+// =====================================================================
+// 拖块时走 meta 引用：drop 时的两种意图必须能被区分
+// =====================================================================
+console.log('\n\x1b[1m▸ 选区为空 → 当作拖块，交给 meta 引用\x1b[0m');
+{
+    const { readBlockMeta, formatBlockReference } = await import('../../src/func/dsh-bridge/block-payload.ts');
+    const blockEl = {
+        getAttribute: (name: string) => ({
+            'data-node-id': '20231201120000-abcdefg',
+            'data-type': 'NodeParagraph',
+        }[name] ?? null),
+        textContent: '一段正文',
+    };
+    const collapsed = { isCollapsed: true, rangeCount: 1, toString: () => '', getRangeAt: () => ({}) };
+    check('没有选中文字', captureSelectedText(collapsed, blockEl), '');
+    check('于是插入的是引用而不是正文',
+        formatBlockReference(readBlockMeta(blockEl, '')),
+        '<siyuan-block id="20231201120000-abcdefg" type="paragraph" anchor="一段正文" />');
+}
+
 summary('拖拽负载判定');

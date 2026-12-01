@@ -17,7 +17,7 @@
  *    copied or stored here — just the same URL the CLI prints, which stops being
  *    useful when this process exits.
  */
-import { mkdir, writeFile } from 'node:fs/promises'
+import { mkdir, unlink, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 
@@ -66,6 +66,8 @@ export function apply(ctx, config = {}) {
         url,
         base,
         updatedAt: new Date().toISOString(),
+        // 进程号让读者能判断「写这行记录的进程还在不在」；思源侧拿它做存活探测的兜底
+        pid: process.pid,
       }, null, 2), { mode: 0o600 })
     } catch (error) {
       ctx.logger?.warn?.(`siyuan-trex: could not publish web url: ${error}`)
@@ -78,5 +80,9 @@ export function apply(ctx, config = {}) {
   ctx.effect(() => () => {
     for (const timer of timers) clearTimeout(timer)
     clearInterval(refresh)
+    // 进程正常卸载时把记录删掉：它是「我还活着」的广告，不是缓存。
+    // 思源侧据此把「文件存在」当成「在运行」，残留文件会让接入流程永远以为 DSH 还开着。
+    // 崩溃留下的残留由思源侧的地址探测兜底（端口没人听 = 已退出）。
+    void unlink(outputFile).catch(() => {})
   })
 }

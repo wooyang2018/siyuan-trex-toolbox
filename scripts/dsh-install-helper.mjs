@@ -10,20 +10,26 @@
  * manageDesktopProfile)` 的第三个参数开启，而 `lib/bin.js` 导出 `runCli`
  * （`bin.ts` 里 `const { manageDesktopProfile, ... } = options`）。直接调用它
  * 就是 Host 自己的安装代码：取 `package.json.lock`、跑兼容性预检、`pnpm add`、
- * 建链接。重写一遍不会有这些。
+ * 建链接，并把新依赖写进 `dsh.profile.bundles`。
+ *
+ * **结论为什么写文件**：`runCli` 的 `plugin` 分支是
+ * `process.exit(await runPlugin(...))` —— 它后面的代码（包括「打印结果」）
+ * 永远不会执行，stdout 里只有 pnpm 自己的输出。所以调用方传入 `resultFile`，
+ * 本脚本在 `process.on('exit')` 里同步落盘 `{ok, exitCode}`；stdout 只作为
+ * 老调用方的兼容通道。
  *
  * 用法：
  *   ELECTRON_RUN_AS_NODE=1 "<DSH 可执行文件>" dsh-install-helper.mjs '<json>'
  *
- * json: { op: 'add' | 'remove', profile: string, target: string }
- * 结果写到 stdout（单行 JSON），进度/错误写到 stderr。
+ * json: { op: 'add' | 'remove', profile: string, target: string, resultFile?: string }
  */
 
+import { writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 
 const SPEC_ARG = process.argv[2]
 
-/** 输出一行 JSON 结果，保持 stdout 只承载结果 */
+/** 输出一行 JSON 结果，保持 stdout 只承载结果（兼容老调用方） */
 function report(payload) {
     process.stdout.write(`${JSON.stringify(payload)}\n`)
 }
@@ -41,11 +47,25 @@ try {
     process.exit(2)
 }
 
-const { op, profile, target } = spec ?? {}
+const { op, profile, target, resultFile } = spec ?? {}
 if ((op !== 'add' && op !== 'remove') || typeof profile !== 'string' || !profile || typeof target !== 'string' || !target) {
     report({ ok: false, error: 'bad-spec', message: '需要 { op: add|remove, profile, target }' })
     process.exit(2)
 }
+
+/** 结论落盘：`process.exit` 之后仍会触发 exit 事件，这里必须是同步写 */
+function writeResult(payload) {
+    if (typeof resultFile !== 'string' || !resultFile) return
+    try {
+        writeFileSync(resultFile, `${JSON.stringify(payload)}\n`, 'utf8')
+    } catch {
+        // 结果文件写不了：调用方会退回 stdout 约定，不额外打扰用户
+    }
+}
+
+process.on('exit', (code) => {
+    writeResult({ ok: code === 0, exitCode: code, op, profile })
+})
 
 /** 依据当前可执行文件推出 asar 里的 CLI 入口 */
 function asarEntry() {
@@ -79,6 +99,8 @@ async function main() {
         report({ ok: false, error: 'install-failed', message: String(error?.message ?? error) })
         process.exit(1)
     }
+    // runCli 的 plugin 分支以 process.exit 收尾，正常走不到这里；
+    // 保留一行兜底输出，防止未来版本改成正常返回时调用方拿不到任何信号。
     report({ ok: true, op, profile, target })
 }
 

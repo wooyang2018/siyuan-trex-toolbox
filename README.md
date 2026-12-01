@@ -60,11 +60,13 @@ A feature-rich SiYuan Note plugin that integrates various practical tools to enh
 - 支持多种标注类型（提示、警告、信息等）
 - 增强文档的视觉层次
 
-### 🤖 DeepSeek Harness 侧边栏 (DSH Bridge)
+### 🤖 AI 侧边栏 (DSH Bridge)
 - 在右侧栏直接嵌入 DeepSeek Harness 的 Web GUI；**只连 DSH**，不再支持其它 AI 网页
 - **地址全自动**：DSH 的 Web 端口每次启动都变（13872 / 4246 / 2653 …），`dsh-bundle` 里的 `siyuan-web-url` 行会把当前带 token 的地址写到 `~/.dsh/siyuan-web-url.json`，侧栏直接用它，不需要任何手工填写
 - **拿不到地址就明说**：DSH 没启动、未接入、或记录缺失时，侧栏显示指引面板而不是猜一个端口去连
-- **拖拽联动**：把选中的文字拖进侧栏只发这段文字；拖整块（块标、图片、表格）则发整块 Markdown
+- **拖拽联动**：把选中的文字拖进侧栏只发这段文字；拖整块（块标、图片、表格）只发一行 meta 引用
+  `<siyuan-block id="…" type="paragraph" doc="…" anchor="…" />`，由 DSH 自己按 ID 取内容，不搬运整块正文
+  （格式是设置里的模板；想恢复整块 Markdown，把「拖块载荷」切成 Markdown）
 - 提示词芯片：把 `{{selection}}`、`{{docId}}`、`{{docTitle}}` 代入模板后发送
 - 与思源菜单联动，右击即可把上下文交给 DSH：
   - **块标菜单** → `DSH`：发送块的 Markdown、块 ID，或套用提示词预设
@@ -85,7 +87,8 @@ A feature-rich SiYuan Note plugin that integrates various practical tools to enh
 技能全部来自上游 `siyuan-skills`（人工快照，见 [VENDOR.md](dsh-bundle/VENDOR.md)）：`siyuan-markup`、`siyuan-knowledge`、`siyuan-flashcard`。
 
 安装后在 DSH 的「插件」页添加本仓库的 `dsh-bundle` 目录即可，重启会话生效。
-全新机器上也可以反过来：装好本思源插件后，到「DeepSeek Harness 侧边栏」设置里点「接入 DSH」，插件会自带 `dsh-bundle` 并调 DSH 自己的安装流程写入 profile（需先退出 DSH）。
+全新机器上也可以反过来：装好本思源插件后，到「AI 侧边栏」设置里点「接入 DSH」（DSH 程序路径会自动探测并显示，探测不到才需要手填），插件会自带 `dsh-bundle` 并调 DSH 自己的安装流程写入 profile（需先退出 DSH）。
+接入后 profile 依赖的是插件复制到 `~/.dsh/local-bundles/` 的副本，**不会随思源插件更新自动变**：插件升级后设置页会把主按钮换成「更新 bundle」，点一下刷新副本、重启 DSH 生效（不需要重跑安装，也不会改动你自己 `link:` 的 checkout）。
 详见 [dsh-bundle/docs/DETAIL.md](dsh-bundle/docs/DETAIL.md)。
 
 ### 🔌 WebSocket 集成

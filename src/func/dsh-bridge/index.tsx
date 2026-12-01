@@ -8,10 +8,11 @@ import type FMiscPlugin from "@/index";
 import { getBlockByID, getBlockKramdown } from "@/api";
 import { getActiveDoc } from "@frostime/siyuan-plugin-kits";
 
-import { DockController, type DockConfig, type DockDeps, type PromptPreset, type SendResult } from './dock-controller';
+import { DockController, type BlockDragPayload, type DockConfig, type DockDeps, type PromptPreset, type SendResult } from './dock-controller';
 import { registerMenus, unregisterMenus, type TemplateVars } from './menus';
 import { resolveDshEndpoint } from './dsh-token';
 import { DshBridgeSettingPanel } from './settings-panel';
+import { DEFAULT_BLOCK_REF_TEMPLATE } from './block-payload';
 
 // ===== 常量 =====
 const DOCK_TYPE = '-dsh-bridge-dock';
@@ -36,8 +37,8 @@ export let enabled = false;
 
 export const category: SettingCategory = 'dsh';
 export const declareSetting = {
-    title: 'DeepSeek Harness 侧边栏',
-    description: '在侧边栏嵌入 DeepSeek Harness：拖拽选中文本或块内容进输入框、提示词预设、块/文档/选区右键直接发送',
+    title: 'AI 侧边栏',
+    description: '在侧边栏嵌入 DeepSeek Harness（DSH）：拖拽选中文本或块引用进输入框、提示词预设、块/文档/选区右键直接发送',
     toggle: { defaultEnabled: false },
     customPanel: () => (
         <DshBridgeSettingPanel
@@ -56,6 +57,9 @@ export const declareSetting = {
 const config: DockConfig = {
     prompts: [...DEFAULT_PROMPTS] as PromptPreset[],
     promptBarOpen: true,
+    // 拖整块默认只发一行块引用；正文由 DSH 用 mcp__siyuan__* 自己取
+    blockDragPayload: 'meta',
+    blockRefTemplate: DEFAULT_BLOCK_REF_TEMPLATE,
 };
 
 // ===== 辅助：提取块 ID =====
@@ -233,6 +237,8 @@ const saveConfig = async () => {
     await plugin_.saveData(CONFIG_STORAGE_NAME, {
         prompts: config.prompts,
         promptBarOpen: config.promptBarOpen,
+        blockDragPayload: config.blockDragPayload,
+        blockRefTemplate: config.blockRefTemplate,
         dshAppPath,
     });
 };
@@ -251,6 +257,9 @@ function createDock(plugin: FMiscPlugin) {
         useWebview,
         fetchBlockContent,
         resolveUrl: resolveDshEndpoint,
+        currentDocId: () => {
+            try { return getActiveDoc() ?? ''; } catch { return ''; }
+        },
     };
 
     plugin.addDock({
@@ -294,6 +303,12 @@ export function load(plugin: FMiscPlugin) {
         if (stored) {
             if (Array.isArray(stored.prompts)) config.prompts = stored.prompts;
             if (typeof stored.promptBarOpen === 'boolean') config.promptBarOpen = stored.promptBarOpen;
+            if (stored.blockDragPayload === 'meta' || stored.blockDragPayload === 'markdown') {
+                config.blockDragPayload = stored.blockDragPayload as BlockDragPayload;
+            }
+            if (typeof stored.blockRefTemplate === 'string' && stored.blockRefTemplate.trim()) {
+                config.blockRefTemplate = stored.blockRefTemplate;
+            }
             if (typeof stored.dshAppPath === 'string') dshAppPath = stored.dshAppPath;
         }
         if (!Array.isArray(config.prompts) || !config.prompts.length) {

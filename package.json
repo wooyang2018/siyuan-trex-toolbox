@@ -18,6 +18,7 @@
     "make-install": "pnpm run build && node scripts/make_install.js",
     "make-install:srcmap": "pnpm run build:srcmap && node scripts/make_install.js",
     "deploy": "node scripts/deploy.js",
+    "probe:dsh": "node scripts/dsh-install-probe.mjs",
     "test": "node scripts/tests/run-all.mjs"
   },
   "devDependencies": {

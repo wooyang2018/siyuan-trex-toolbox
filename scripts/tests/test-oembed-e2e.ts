@@ -182,6 +182,28 @@ async function insertParagraph(docId: string, markdown: string): Promise<string>
     return id;
 }
 
+const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+
+/**
+ * 新建笔记本后立刻建文档，内核可能还没把笔记本元数据写好：
+ * 直接报 `document metadata is not ready`（code -1）。等一会重试即可，不是被测代码的问题。
+ */
+async function withRetry<T>(label: string, run: () => Promise<T>, attempts = 6, delayMs = 300): Promise<T> {
+    let lastError: unknown;
+    for (let i = 0; i < attempts; i++) {
+        try {
+            return await run();
+        } catch (error) {
+            lastError = error;
+            if (i < attempts - 1) {
+                console.log(`  \x1b[33m⚠ ${label} 第 ${i + 1} 次失败，${delayMs}ms 后重试: ${(error as Error)?.message}\x1b[0m`);
+                await sleep(delayMs);
+            }
+        }
+    }
+    throw lastError;
+}
+
 async function partB() {
     console.log("\n\x1b[36mPart B: 本地思源临时文档\x1b[0m");
     resetProviderCache();
@@ -195,13 +217,14 @@ async function partB() {
         notebookId = String(nb?.notebook?.id || "");
         assertTrue("临时笔记本创建成功", !!notebookId, JSON.stringify(nb));
 
-        const doc = await siyuanPost("/api/filetree/createDocWithMd", {
+        const doc = await withRetry("创建临时文档", () => siyuanPost("/api/filetree/createDocWithMd", {
             notebook: notebookId,
             path: docPath,
             markdown: "# oembed e2e\n",
-        });
+        }));
         const docId = String(doc || "");
         assertTrue("临时文档创建成功", !!docId);
+        if (!docId) return;
 
         const bookmarkId = await insertParagraph(docId, EXAMPLE);
         const converted = await convertBlock(api, bookmarkId, EXAMPLE, "bookmarkCard");

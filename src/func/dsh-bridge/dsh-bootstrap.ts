@@ -1,26 +1,32 @@
 /**
  * 让思源插件把 `siyuan-trex-dsh-bundle` 接进一个 DSH profile。
  *
- * 三条设计与 DSH 的既有实现对齐，而不是另造一套：
+ * 四条设计与 DSH 的既有实现对齐，而不是另造一套：
  *
  * 1. **安装走 DSH 自己的 CLI 代码。** 桌面 profile 被 `rejectElectronProfile`
  *    拦住，但那个守卫只由 `runCli` 的 `manageDesktopProfile` 参数控制。helper
  *    在 DSH 的 Electron 运行时里 import `lib/bin.js` 并调用 `runCli`，因此拿到
  *    文件锁、兼容性预检、`pnpm add` 和链接创建 —— 与本机 Host 安装走的同一段代码。
- * 2. **bundle 注册要单独做。** `dsh plugin` 只是把参数转发给 pnpm
- *    （`args.ts` 的原话），不动 `dsh.profile.bundles`；而组合顺序完全由那个数组
- *    决定（`profile-boot.ts`）。所以装完依赖必须自己把名字写进数组。
+ * 2. **bundle 注册交给 DSH，自己只兜底。** `dsh-plugin-manager` 的 `reconcile()`
+ *    在 `pnpm add` 之后会把新依赖写进 `dsh.profile.bundles`（`runProfilePnpm`），
+ *    所以装完再看一眼：缺了才补写，不重复插入。
  * 3. **安装源放在持久位置。** profile 会记住安装源，pnpm 之后可能重新 materialize；
  *    指向插件目录或 checkout 的路径一旦消失，后续安装就会失败。所以先复制到
  *    `~/.dsh/local-bundles/<包名>`，再让 profile 记录那个路径。
+ * 4. **已接入就是 no-op。** 用户可能用 `link:E:/…` 直接挂着自己 checkout 里的
+ *    `dsh-bundle`（开发态），重复「接入」不该把这份活链接换成插件内置快照。
  *
  * 所有写入都要求 DSH 已退出：运行中的 Host 持有已加载的插件文件，pnpm 靠改名
- * 替换目录，冲突会表现为 `EPERM`；桌面 profile 也由应用独占管理。
+ * 替换目录，冲突会表现为 `EPERM`；桌面 profile 也由应用独占管理。判断「是否在运行」
+ * 不看记录文件是否存在 —— 那是启动时写、退出时不删的存活广告，要看它声明的地址
+ * 还在不在响应（见 {@link detectLiveness}）。
  */
 export const BUNDLE_PACKAGE = 'siyuan-trex-dsh-bundle';
 
 const STAGE_ROOT = 'local-bundles';
 const LOCK_FILE = 'package.json.lock';
+const RECORD_FILE = 'siyuan-web-url.json';
+const PROBE_TIMEOUT_MS = 1500;
 
 /** 依赖注入点：测试用真实 fs/os/path，生产从 window.require 取 */
 export interface NodeBridge {
@@ -28,6 +34,8 @@ export interface NodeBridge {
     os: any;
     path: any;
     child: any;
+    /** 存活探测用（`require('http')`）；缺失时探测降级为「无法确认」 */
+    http?: any;
 }
 
 export interface BootstrapOptions {
@@ -43,9 +51,16 @@ export interface BootstrapOptions {
     bridge?: NodeBridge;
     /** 覆盖环境变量（测试） */
     env?: Record<string, string | undefined>;
-    /** 测试用：跳过「DSH 是否在运行」的探测 */
+    /** 用户显式跳过「DSH 是否在运行」的判定（面板上的「强制接入」） */
     assumeClosed?: boolean;
+    /** 覆盖存活探测（测试）：给地址，回答它还在不在 */
+    probe?: (base: string) => Promise<ProbeVerdict>;
+    /** 每完成一步就回调一次，面板用来画进度 */
+    onStep?: (step: string) => void;
 }
+
+/** 地址探测结论：alive 有响应 / dead 拒绝连接 / unknown 判断不了 */
+export type ProbeVerdict = 'alive' | 'dead' | 'unknown';
 
 export interface DshTarget {
     profile: string;
@@ -53,15 +68,45 @@ export interface DshTarget {
     staged: string;
 }
 
+/** profile 里这个包的落地情况 */
+export interface PackageStatus {
+    /** 是否在 dsh.profile.bundles 里 */
+    registered: boolean;
+    /** package.json 里的依赖写法（如 link:E:/…），没有则为 null */
+    specifier: string | null;
+    /** node_modules 里能解析到的包目录，没有则为 null */
+    resolvedDir: string | null;
+}
+
 export type DshState =
-    | { kind: 'installed'; target: DshTarget }
-    | { kind: 'not-installed'; target: DshTarget }
+    | { kind: 'installed'; target: DshTarget; status: PackageStatus }
+    | { kind: 'registered-only'; target: DshTarget; status: PackageStatus }
+    | { kind: 'not-installed'; target: DshTarget; status: PackageStatus }
     | { kind: 'unknown'; reason: string };
+
+/** DSH 是否还在跑，以及依据 */
+export interface DshLiveness {
+    running: boolean;
+    reason: string;
+}
 
 export interface StepResult {
     ok: boolean;
     message: string;
     steps: string[];
+}
+
+/** 插件自带的 bundle 与 profile 里实际加载的那份，内容是否一致 */
+export interface BundleDrift {
+    /** 能否比对（profile 里能解析到包） */
+    available: boolean;
+    /** 内容指纹不一致 —— 需要「更新 bundle」 */
+    changed: boolean;
+    sourceVersion: string;
+    installedVersion: string;
+    /** 比对过的文件数（给界面看，避免「什么都没比」） */
+    files: number;
+    reason?: string;
 }
 
 // =====================================================================
@@ -108,12 +153,14 @@ function resolveBridge(options: BootstrapOptions): NodeBridge | null {
     const req = (globalThis as any)?.window?.require;
     if (typeof req !== 'function') return null;
     try {
-        return {
+        const bridge: NodeBridge = {
             fs: req('fs'),
             os: req('os'),
             path: req('path'),
             child: req('child_process'),
         };
+        try { bridge.http = req('http'); } catch { /* 没有 http 就只丢失存活探测 */ }
+        return bridge;
     } catch {
         return null;
     }
@@ -130,7 +177,7 @@ function resolveHome(bridge: NodeBridge, options: BootstrapOptions): string {
     return bridge.path.join(bridge.os.homedir(), '.dsh');
 }
 
-/** 候选可执行文件：env → 平台默认。不做注册表猜测。 */
+/** 候选可执行文件：env → 常见安装位置。不做注册表猜测。 */
 export function candidateExecutables(options: BootstrapOptions): string[] {
     // 显式指定时唯一生效：用户填了路径就按他填的来，不再回落到默认位置
     const explicit = options.appExecutable?.trim();
@@ -144,25 +191,73 @@ export function candidateExecutables(options: BootstrapOptions): string[] {
         if (value) out.push(value);
     }
     if (platform === 'win32') {
+        const programFilesX86 = env['ProgramFiles(x86)'] ?? env['ProgramFiles(X86)'];
         const roots = [
             env.DSH_APP_ROOT?.trim(),
             'D:\\deepseek-harness',
             env.ProgramFiles ? `${env.ProgramFiles}\\DeepSeek Harness` : undefined,
+            programFilesX86 ? `${programFilesX86}\\DeepSeek Harness` : undefined,
             env.LOCALAPPDATA ? `${env.LOCALAPPDATA}\\Programs\\DeepSeek Harness` : undefined,
+            env.LOCALAPPDATA ? `${env.LOCALAPPDATA}\\DeepSeek Harness` : undefined,
         ].filter((value): value is string => Boolean(value));
         for (const root of roots) out.push(root.endsWith('.exe') ? root : `${root}\\DeepSeek Harness.exe`);
+    } else if (platform === 'darwin') {
+        out.push('/Applications/DeepSeek Harness.app/Contents/MacOS/DeepSeek Harness');
     }
     return [...new Set(out)];
 }
 
+/** 这个可执行文件旁边有没有 `resources/app.asar` —— 有才是真正的 DSH 安装 */
+export function looksLikeDshInstall(bridge: NodeBridge, executable: string): boolean {
+    try {
+        const root = bridge.path.dirname(executable);
+        return bridge.fs.existsSync(bridge.path.join(root, 'resources', 'app.asar'));
+    } catch {
+        return false;
+    }
+}
+
+export interface ExecutableProbe {
+    /** 实际会用到的可执行文件；null = 一个都没找到 */
+    path: string | null;
+    /** 旁边有 resources/app.asar，确认是 DSH 安装 */
+    verified: boolean;
+    /** 探测过的候选，失败时展示给用户 */
+    candidates: string[];
+}
+
+/** 取第一个真实存在的可执行文件，并优先选能确认为 DSH 安装的那个 */
+export function probeExecutable(options: BootstrapOptions): ExecutableProbe {
+    const candidates = candidateExecutables(options);
+    const bridge = resolveBridge(options);
+    if (!bridge) return { path: null, verified: false, candidates };
+
+    const existing = candidates.filter((candidate) => {
+        try {
+            return bridge.fs.existsSync(candidate);
+        } catch {
+            return false;
+        }
+    });
+    const verified = existing.find((candidate) => looksLikeDshInstall(bridge, candidate)) ?? null;
+    return {
+        path: verified ?? existing[0] ?? null,
+        verified: Boolean(verified),
+        candidates,
+    };
+}
+
 /** 取第一个真实存在的可执行文件 */
 export function resolveExecutable(bridge: NodeBridge, options: BootstrapOptions): string | null {
-    for (const candidate of candidateExecutables(options)) {
+    const candidates = candidateExecutables(options);
+    const existing = candidates.filter((candidate) => {
         try {
-            if (bridge.fs.existsSync(candidate)) return candidate;
-        } catch { /* 忽略不可读候选 */ }
-    }
-    return null;
+            return bridge.fs.existsSync(candidate);
+        } catch {
+            return false;
+        }
+    });
+    return existing.find((candidate) => looksLikeDshInstall(bridge, candidate)) ?? existing[0] ?? null;
 }
 
 /** 扫描 profile 目录，只保留结构认识的 */
@@ -216,18 +311,6 @@ export function resolveTarget(options: BootstrapOptions): { target: DshTarget } 
     };
 }
 
-/** DSH 是否在运行：优先探自己的 web-url 记录，否则看 package.json.lock */
-function isDshRunning(bridge: NodeBridge, target: DshTarget, home: string): boolean {
-    try {
-        if (bridge.fs.existsSync(bridge.path.join(target.profileDir, LOCK_FILE))) return true;
-    } catch { /* 忽略 */ }
-    try {
-        const record = bridge.path.join(home, 'siyuan-web-url.json');
-        if (bridge.fs.existsSync(record)) return true;
-    } catch { /* 忽略 */ }
-    return false;
-}
-
 function writeJsonAtomic(bridge: NodeBridge, file: string, value: any): void {
     const tmp = `${file}.tmp-${Date.now()}`;
     bridge.fs.writeFileSync(tmp, `${JSON.stringify(value, null, 2)}\n`, 'utf8');
@@ -240,7 +323,323 @@ function copyDirectory(bridge: NodeBridge, source: string, destination: string):
     bridge.fs.cpSync(source, destination, { recursive: true });
 }
 
-/** 调 helper：在 DSH 的 Electron 运行时里执行 add/remove */
+/** 收集步骤并顺手推给面板画进度 */
+function stepRecorder(steps: string[], options: BootstrapOptions): (step: string) => void {
+    return (step: string) => {
+        steps.push(step);
+        try {
+            options.onStep?.(step);
+        } catch { /* 回调失败不影响流程 */ }
+    };
+}
+
+/** 看 profile 里这个包登记与落地到什么程度 */
+export function inspectPackage(bridge: NodeBridge, target: DshTarget, pkg: any): PackageStatus {
+    const specifierRaw = pkg?.dependencies?.[BUNDLE_PACKAGE];
+    const specifier = typeof specifierRaw === 'string' && specifierRaw ? specifierRaw : null;
+    let resolvedDir: string | null = null;
+    const installed = bridge.path.join(target.profileDir, 'node_modules', BUNDLE_PACKAGE);
+    try {
+        const manifest = JSON.parse(bridge.fs.readFileSync(bridge.path.join(installed, 'package.json'), 'utf8'));
+        if (manifest?.name === BUNDLE_PACKAGE) resolvedDir = installed;
+    } catch { /* 没装或读不了：就是没有 */ }
+    return {
+        registered: isBundleRegistered(pkg),
+        specifier,
+        resolvedDir,
+    };
+}
+
+// =====================================================================
+// bundle 版本漂移：插件更新后，profile 里那份副本不会自己变
+// =====================================================================
+
+/** FNV-1a：只需要「内容变了没有」，不用抗碰撞的密码学哈希 */
+function fnv1a(seed: number, bytes: ArrayLike<number>): number {
+    let hash = seed >>> 0;
+    for (let i = 0; i < bytes.length; i++) {
+        hash = (hash ^ (bytes[i] & 0xff)) >>> 0;
+        hash = Math.imul(hash, 0x01000193) >>> 0;
+    }
+    return hash >>> 0;
+}
+
+/** 字符串转字节：不依赖 Buffer，渲染进程里也稳 */
+function stringBytes(text: string): number[] {
+    const out: number[] = [];
+    for (let i = 0; i < text.length; i++) {
+        const code = text.charCodeAt(i);
+        out.push(code & 0xff, (code >> 8) & 0xff);
+    }
+    return out;
+}
+
+/**
+ * 目录内容指纹：相对路径 + 文件字节。
+ *
+ * 不看 mtime —— 复制出来的副本时间戳必然和源不同，那个比法会永远报「有更新」。
+ * 也不看 node_modules/.git：那不是包的内容。
+ */
+function fingerprintDirectory(bridge: NodeBridge, dir: string): { hash: string; files: number } {
+    const entries: string[] = [];
+    const walk = (current: string, prefix: string): void => {
+        const items = bridge.fs.readdirSync(current, { withFileTypes: true });
+        for (const item of items) {
+            const name = String(item?.name ?? '');
+            if (!name || name === 'node_modules' || name === '.git') continue;
+            const full = bridge.path.join(current, name);
+            const rel = prefix ? `${prefix}/${name}` : name;
+            if (item.isDirectory()) walk(full, rel);
+            else if (item.isFile()) entries.push(rel);
+        }
+    };
+    walk(dir, '');
+    entries.sort();
+
+    let hash = 0x811c9dc5;
+    for (const rel of entries) {
+        hash = fnv1a(hash, stringBytes(rel));
+        try {
+            const content = bridge.fs.readFileSync(bridge.path.join(dir, rel));
+            hash = fnv1a(hash, content as unknown as ArrayLike<number>);
+        } catch {
+            hash = fnv1a(hash, stringBytes('unreadable'));
+        }
+    }
+    return { hash: hash.toString(16), files: entries.length };
+}
+
+function readBundleVersion(bridge: NodeBridge, dir: string): string {
+    try {
+        const pkg = JSON.parse(bridge.fs.readFileSync(bridge.path.join(dir, 'package.json'), 'utf8'));
+        return typeof pkg?.version === 'string' ? pkg.version : '';
+    } catch {
+        return '';
+    }
+}
+
+/**
+ * 比对「插件自带的 dsh-bundle」和「profile 里实际解析到的那份」。
+ *
+ * 这是接入流程里唯一的自动更新信号：插件升级只换了插件目录里的快照，
+ * 暂存副本（`~/.dsh/local-bundles/<包名>`）不会被谁动，DSH 会一直加载旧代码。
+ */
+export function detectBundleDrift(options: BootstrapOptions): BundleDrift {
+    const empty: BundleDrift = {
+        available: false, changed: false, sourceVersion: '', installedVersion: '', files: 0,
+    };
+    const bridge = resolveBridge(options);
+    if (!bridge) return { ...empty, reason: '当前环境没有 window.require' };
+
+    const state = detectState(options);
+    if (state.kind === 'unknown') return { ...empty, reason: state.reason };
+    if (!state.status.resolvedDir) return { ...empty, reason: 'profile 里还解析不到这个包' };
+    if (!bridge.fs.existsSync(options.bundleSource)) {
+        return { ...empty, reason: `插件自带的 bundle 不存在：${options.bundleSource}` };
+    }
+
+    try {
+        const source = fingerprintDirectory(bridge, options.bundleSource);
+        const installed = fingerprintDirectory(bridge, state.status.resolvedDir);
+        return {
+            available: true,
+            changed: source.hash !== installed.hash,
+            sourceVersion: readBundleVersion(bridge, options.bundleSource),
+            installedVersion: readBundleVersion(bridge, state.status.resolvedDir),
+            files: source.files,
+        };
+    } catch (error) {
+        return { ...empty, reason: `比对失败：${String(error)}` };
+    }
+}
+
+/**
+ * 把 profile 里的暂存副本刷成插件自带的样子。
+ *
+ * 只对「依赖指向我们自己的暂存目录」生效：如果依赖是用户自己 checkout 的
+ * `link:`，那份代码归他管，不能替他去改。
+ */
+export function updateInstalledBundle(options: BootstrapOptions): StepResult {
+    const steps: string[] = [];
+    const record = stepRecorder(steps, options);
+    const bridge = resolveBridge(options);
+    const resolved = resolveTarget(options);
+    if (!bridge || 'reason' in resolved) return { ok: false, message: '无法定位 profile', steps };
+
+    const state = detectState(options);
+    if (state.kind !== 'installed' || !state.status.resolvedDir) {
+        return { ok: false, message: '当前没有可更新的接入', steps };
+    }
+
+    const resolvedDir = state.status.resolvedDir;
+    const staged = state.target.staged;
+    // node_modules/<包> 是指向暂存目录的链接，必须比 realpath —— 直接比字符串永远不相等
+    const real = (value: string): string => {
+        try {
+            return bridge.fs.realpathSync(value);
+        } catch {
+            return bridge.path.resolve(value);
+        }
+    };
+    const normalize = (value: string): string => bridge.path.resolve(value).replace(/[\\/]+$/, '').toLowerCase();
+    if (normalize(real(resolvedDir)) !== normalize(real(staged))) {
+        return {
+            ok: false,
+            message: `依赖指向 ${real(resolvedDir)}，不是插件暂存副本；请更新那个目录，或先撤销接入再重新接入`,
+            steps,
+        };
+    }
+
+    if (!bridge.fs.existsSync(options.bundleSource)) {
+        return { ok: false, message: `插件自带的 bundle 不存在：${options.bundleSource}`, steps };
+    }
+
+    try {
+        copyDirectory(bridge, options.bundleSource, staged);
+        record(`restaged → ${staged}`);
+    } catch (error) {
+        return { ok: false, message: `更新失败（DSH 可能还开着）：${String(error)}`, steps };
+    }
+
+    const drift = detectBundleDrift(options);
+    if (!drift.available) {
+        return { ok: false, message: `已复制，但校验失败：${drift.reason ?? '未知'}`, steps };
+    }
+    if (drift.changed) {
+        return { ok: false, message: '已复制，但内容仍不一致（文件可能被占用），请退出 DSH 后重试', steps };
+    }
+    record(`verified → ${drift.files} 个文件一致`);
+    return { ok: true, message: 'bundle 已更新，重启 DeepSeek Harness 生效', steps };
+}
+
+/** 记录文件里声明的 DSH 地址（只取 origin，探测不带 token） */
+function readPublishedBase(bridge: NodeBridge, home: string): string | null {
+    try {
+        const raw = JSON.parse(bridge.fs.readFileSync(bridge.path.join(home, RECORD_FILE), 'utf8'));
+        const candidate = typeof raw?.base === 'string' && raw.base
+            ? raw.base
+            : (typeof raw?.url === 'string' ? raw.url : '');
+        if (!candidate) return null;
+        try {
+            return new URL(candidate).origin;
+        } catch {
+            return null;
+        }
+    } catch {
+        return null;
+    }
+}
+
+/**
+ * 默认探测：对记录里的 origin 发一次短超时 GET。
+ *
+ * 只要拿到 HTTP 响应（200 也好 401 也好）就说明监听还在 → DSH 在跑；
+ * `ECONNREFUSED` 说明端口没人听 → 已经退出。分不清的一律 `unknown`，
+ * 由调用方按「在运行」保守处理。
+ */
+async function probeHttp(bridge: NodeBridge, base: string): Promise<ProbeVerdict> {
+    const http = bridge.http;
+    if (!http || typeof http.get !== 'function') return 'unknown';
+    return new Promise<ProbeVerdict>((resolve) => {
+        let settled = false;
+        const finish = (verdict: ProbeVerdict) => {
+            if (settled) return;
+            settled = true;
+            resolve(verdict);
+        };
+        try {
+            const req = http.get(base, { timeout: PROBE_TIMEOUT_MS }, (res: any) => {
+                try { res?.resume?.(); } catch { /* 只要响应，不读正文 */ }
+                finish('alive');
+            });
+            req?.on?.('timeout', () => {
+                try { req.destroy?.(); } catch { /* ignore */ }
+                finish('unknown');
+            });
+            req?.on?.('error', (error: any) => {
+                finish(error?.code === 'ECONNREFUSED' ? 'dead' : 'unknown');
+            });
+        } catch {
+            finish('unknown');
+        }
+    });
+}
+
+/**
+ * DSH 现在在不在运行。
+ *
+ * 三个信号，按可信度排序：
+ *   1. `package.json.lock` 存在 → 有安装/管理动作正在进行；
+ *   2. 记录里的地址**还在响应** → 进程活着（端口是它自己绑的）；
+ *   3. 记录存在但探测不到 → 拿不准，保守当「在运行」，并把理由说清楚，
+ *      让用户用「强制接入」显式越过。
+ */
+export async function detectLiveness(
+    options: BootstrapOptions,
+    target: DshTarget,
+    home: string,
+): Promise<DshLiveness> {
+    const bridge = resolveBridge(options)!;
+
+    try {
+        if (bridge.fs.existsSync(bridge.path.join(target.profileDir, LOCK_FILE))) {
+            return { running: true, reason: `profile 正被锁住（${LOCK_FILE}）` };
+        }
+    } catch { /* 忽略 */ }
+
+    const base = readPublishedBase(bridge, home);
+    if (!base) return { running: false, reason: '没有地址记录，视为已退出' };
+
+    const verdict = options.probe ? await options.probe(base) : await probeHttp(bridge, base);
+    if (verdict === 'alive') return { running: true, reason: `${base} 仍在响应` };
+    if (verdict === 'dead') return { running: false, reason: `${base} 已无响应` };
+    return { running: true, reason: `地址记录指向 ${base}，但无法确认是否仍在运行` };
+}
+
+/** 面板用的便捷入口：不关心 target/home，只回答「现在能不能写」 */
+export async function detectRunning(options: BootstrapOptions): Promise<DshLiveness> {
+    const resolved = resolveTarget(options);
+    if ('reason' in resolved) return { running: false, reason: resolved.reason };
+    const bridge = resolveBridge(options);
+    if (!bridge) return { running: false, reason: '当前环境没有 window.require（非 Electron 桌面端）' };
+    return detectLiveness(options, resolved.target, resolveHome(bridge, options));
+}
+
+/** 结果文件路径：helper 用它回传结论，绕开 pnpm 的 stdout */
+function helperResultFile(bridge: NodeBridge): string {
+    const name = `dsh-helper-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.json`;
+    try {
+        return bridge.path.join(bridge.os.tmpdir(), name);
+    } catch {
+        return bridge.path.join(process.cwd(), name);
+    }
+}
+
+/** 读 helper 的结果文件（读完即删） */
+function readHelperResult(bridge: NodeBridge, file: string): any {
+    let parsed: any = null;
+    try {
+        parsed = JSON.parse(bridge.fs.readFileSync(file, 'utf8'));
+    } catch {
+        parsed = null;
+    }
+    try { bridge.fs.rmSync(file, { force: true }); } catch { /* ignore */ }
+    return parsed;
+}
+
+const tail = (text: string, max = 400): string => {
+    const trimmed = (text ?? '').trim();
+    return trimmed ? `：${trimmed.slice(-max)}` : '';
+};
+
+/**
+ * 调 helper：在 DSH 的 Electron 运行时里执行 add/remove。
+ *
+ * helper 用 `lib/bin.js` 的 `runCli`，而 `runCli` 的 plugin 分支以
+ * `process.exit()` 收尾 —— 它之后的代码（包括「打印结果」）永远不会执行。
+ * 所以结论走 `resultFile`：helper 在 `process.on('exit')` 里同步落盘，
+ * 父进程读文件，不再依赖 pnpm 输出里刚好有一行 JSON。
+ */
 function runHelper(
     bridge: NodeBridge,
     executable: string,
@@ -249,32 +648,48 @@ function runHelper(
     profile: string,
     target: string,
 ): { ok: boolean; message: string } {
-    const spec = JSON.stringify({ op, profile, target });
+    const resultFile = helperResultFile(bridge);
+    const spec = JSON.stringify({ op, profile, target, resultFile });
     let stdout = '';
     let stderr = '';
+    let exitCode: number | null = null;
     try {
         const result = bridge.child.spawnSync(executable, [options.helperPath, spec], {
             env: { ...(globalThis as any)?.process?.env, ...environment(options), ELECTRON_RUN_AS_NODE: '1' },
             encoding: 'utf8',
-            timeout: 180_000,
+            timeout: 300_000,
         });
         stdout = result.stdout ?? '';
         stderr = result.stderr ?? '';
-        if (result.error) return { ok: false, message: String(result.error) };
+        exitCode = typeof result.status === 'number' ? result.status : null;
+        if (result.error) return { ok: false, message: `无法启动 DSH：${String(result.error)}` };
     } catch (error) {
-        return { ok: false, message: String(error) };
+        return { ok: false, message: `无法启动 DSH：${String(error)}` };
     }
 
-    const line = stdout.trim().split(/\r?\n/).filter(Boolean).pop();
-    if (!line) return { ok: false, message: (stderr || 'helper 没有输出').trim().slice(0, 400) };
-    try {
-        const parsed = JSON.parse(line);
-        return parsed.ok
+    const reported = readHelperResult(bridge, resultFile);
+    if (reported && typeof reported.ok === 'boolean') {
+        return reported.ok
             ? { ok: true, message: `${op} ok` }
-            : { ok: false, message: String(parsed.message ?? parsed.error ?? 'unknown') };
-    } catch {
-        return { ok: false, message: line.slice(0, 400) };
+            : { ok: false, message: `${op} 失败（DSH 退出码 ${reported.exitCode ?? exitCode ?? '未知'}）${tail(stderr) || tail(stdout)}` };
     }
+
+    // 旧 helper（不写结果文件）：只能退回 stdout 末行的 JSON 约定
+    const line = stdout.trim().split(/\r?\n/).filter(Boolean).pop();
+    if (line) {
+        try {
+            const parsed = JSON.parse(line);
+            if (parsed && typeof parsed.ok === 'boolean') {
+                return parsed.ok
+                    ? { ok: true, message: `${op} ok` }
+                    : { ok: false, message: String(parsed.message ?? parsed.error ?? 'unknown') };
+            }
+        } catch { /* 落到下面的通用错误 */ }
+    }
+    return {
+        ok: false,
+        message: `helper 没有返回结果（退出码 ${exitCode ?? '未知'}）${tail(stderr) || tail(stdout)}`,
+    };
 }
 
 // =====================================================================
@@ -289,17 +704,20 @@ export function detectState(options: BootstrapOptions): DshState {
     const file = bridge.path.join(resolved.target.profileDir, 'package.json');
     try {
         const pkg = JSON.parse(bridge.fs.readFileSync(file, 'utf8'));
-        return {
-            kind: isBundleRegistered(pkg) ? 'installed' : 'not-installed',
-            target: resolved.target,
-        };
+        const status = inspectPackage(bridge, resolved.target, pkg);
+        if (!status.registered) return { kind: 'not-installed', target: resolved.target, status };
+        // 注册了但依赖不可解析：DSH 启动时会因为找不到 bundle 而报错，如实区分
+        return status.resolvedDir
+            ? { kind: 'installed', target: resolved.target, status }
+            : { kind: 'registered-only', target: resolved.target, status };
     } catch (error) {
         return { kind: 'unknown', reason: `读不了 ${file}: ${String(error)}` };
     }
 }
 
-export function installToDsh(options: BootstrapOptions): StepResult {
+export async function installToDsh(options: BootstrapOptions): Promise<StepResult> {
     const steps: string[] = [];
+    const record = stepRecorder(steps, options);
     const resolved = resolveTarget(options);
     if ('reason' in resolved) return { ok: false, message: resolved.reason, steps };
     const { target } = resolved;
@@ -307,8 +725,30 @@ export function installToDsh(options: BootstrapOptions): StepResult {
     const bridge = resolveBridge(options)!;
     const home = resolveHome(bridge, options);
 
-    if (!options.assumeClosed && isDshRunning(bridge, target, home)) {
-        return { ok: false, message: '请先退出 DeepSeek Harness 再接入（运行中的 Host 会锁住插件文件）', steps };
+    // 已接入就什么都不做：不复制、不 spawn、不覆盖用户现有的 link: 依赖
+    const state = detectState(options);
+    if (state.kind === 'installed') {
+        record(`already-installed → ${state.status.specifier ?? state.status.resolvedDir}`);
+        return {
+            ok: true,
+            message: `已接入 profile「${target.profile}」（依赖 ${state.status.specifier ?? '已解析'}），无需重复接入`,
+            steps,
+        };
+    }
+    if (state.kind === 'unknown') return { ok: false, message: state.reason, steps };
+
+    if (options.assumeClosed) {
+        record('skip-liveness → 用户确认已退出');
+    } else {
+        const liveness = await detectLiveness(options, target, home);
+        if (liveness.running) {
+            return {
+                ok: false,
+                message: `请先退出 DeepSeek Harness 再接入（${liveness.reason}）。确认已退出可勾选「强制接入」`,
+                steps,
+            };
+        }
+        record(`not-running → ${liveness.reason}`);
     }
 
     const executable = resolveExecutable(bridge, options);
@@ -327,15 +767,15 @@ export function installToDsh(options: BootstrapOptions): StepResult {
     // 1) 暂存到持久位置
     try {
         copyDirectory(bridge, options.bundleSource, target.staged);
-        steps.push(`staged → ${target.staged}`);
+        record(`staged → ${target.staged}`);
     } catch (error) {
         return { ok: false, message: `复制 bundle 失败：${String(error)}`, steps };
     }
 
-    // 2) 走 DSH 自己的安装路径
+    // 2) 走 DSH 自己的安装路径（它会顺带注册 bundle）
     let installed = runHelper(bridge, executable, options, 'add', target.profile, target.staged);
     if (!installed.ok && /already/i.test(installed.message)) {
-        steps.push('检测到已安装记录，先移除再重试');
+        record('检测到已安装记录，先移除再重试');
         const removed = runHelper(bridge, executable, options, 'remove', target.profile, target.staged);
         if (removed.ok) {
             installed = runHelper(bridge, executable, options, 'add', target.profile, target.staged);
@@ -344,29 +784,41 @@ export function installToDsh(options: BootstrapOptions): StepResult {
     if (!installed.ok) {
         return { ok: false, message: `DSH 安装失败：${installed.message}`, steps };
     }
-    steps.push(`installed → profile ${target.profile}`);
+    record(`installed → profile ${target.profile}`);
 
-    // 3) 注册到 dsh.profile.bundles
+    // 3) 兜底注册：DSH 0.2.2+ 的 dsh plugin add 已经写过 bundles，这里只在缺失时补
     const pkgFile = bridge.path.join(target.profileDir, 'package.json');
+    let pkg: any;
     try {
-        const pkg = JSON.parse(bridge.fs.readFileSync(pkgFile, 'utf8'));
+        pkg = JSON.parse(bridge.fs.readFileSync(pkgFile, 'utf8'));
         const { next, changed } = planBundlesEdit(pkg);
         if (changed) {
             bridge.fs.copyFileSync(pkgFile, `${pkgFile}.bak-${Date.now()}`);
             writeJsonAtomic(bridge, pkgFile, next);
-            steps.push('registered → dsh.profile.bundles');
+            record('registered → dsh.profile.bundles（补写）');
         } else {
-            steps.push('dsh.profile.bundles 已含该包，跳过');
+            record('dsh.profile.bundles 已含该包，跳过');
         }
     } catch (error) {
         return { ok: false, message: `写入 dsh.profile.bundles 失败：${String(error)}`, steps };
     }
 
+    const after = detectState(options);
+    if (after.kind !== 'installed') {
+        return {
+            ok: false,
+            message: `安装已写入，但 profile 里仍解析不到 ${BUNDLE_PACKAGE}（${after.kind === 'unknown' ? after.reason : after.kind}）`,
+            steps,
+        };
+    }
+    record(`verified → ${after.status.resolvedDir}`);
+
     return { ok: true, message: `已接入 profile ${target.profile}，重启 DSH 生效`, steps };
 }
 
-export function uninstallFromDsh(options: BootstrapOptions): StepResult {
+export async function uninstallFromDsh(options: BootstrapOptions): Promise<StepResult> {
     const steps: string[] = [];
+    const record = stepRecorder(steps, options);
     const resolved = resolveTarget(options);
     if ('reason' in resolved) return { ok: false, message: resolved.reason, steps };
     const { target } = resolved;
@@ -374,8 +826,25 @@ export function uninstallFromDsh(options: BootstrapOptions): StepResult {
     const bridge = resolveBridge(options)!;
     const home = resolveHome(bridge, options);
 
-    if (!options.assumeClosed && isDshRunning(bridge, target, home)) {
-        return { ok: false, message: '请先退出 DeepSeek Harness 再撤销接入', steps };
+    const state = detectState(options);
+    if (state.kind === 'unknown') return { ok: false, message: state.reason, steps };
+    if (state.kind === 'not-installed') {
+        record('not-installed → 无需撤销');
+        return { ok: true, message: `profile「${target.profile}」里没有 ${BUNDLE_PACKAGE}，无需撤销`, steps };
+    }
+
+    if (options.assumeClosed) {
+        record('skip-liveness → 用户确认已退出');
+    } else {
+        const liveness = await detectLiveness(options, target, home);
+        if (liveness.running) {
+            return {
+                ok: false,
+                message: `请先退出 DeepSeek Harness 再撤销接入（${liveness.reason}）。确认已退出可勾选「强制接入」`,
+                steps,
+            };
+        }
+        record(`not-running → ${liveness.reason}`);
     }
 
     const executable = resolveExecutable(bridge, options);
@@ -383,7 +852,7 @@ export function uninstallFromDsh(options: BootstrapOptions): StepResult {
 
     const removed = runHelper(bridge, executable, options, 'remove', target.profile, target.staged);
     if (!removed.ok) return { ok: false, message: `DSH 卸载失败：${removed.message}`, steps };
-    steps.push(`removed → profile ${target.profile}`);
+    record(`removed → profile ${target.profile}`);
 
     const pkgFile = bridge.path.join(target.profileDir, 'package.json');
     try {
@@ -391,7 +860,9 @@ export function uninstallFromDsh(options: BootstrapOptions): StepResult {
         const { next, changed } = planBundlesRemoval(pkg);
         if (changed) {
             writeJsonAtomic(bridge, pkgFile, next);
-            steps.push('unregistered → dsh.profile.bundles');
+            record('unregistered → dsh.profile.bundles');
+        } else {
+            record('dsh.profile.bundles 本来就没有该包');
         }
     } catch (error) {
         return { ok: false, message: `写入 dsh.profile.bundles 失败：${String(error)}`, steps };
@@ -399,7 +870,7 @@ export function uninstallFromDsh(options: BootstrapOptions): StepResult {
 
     try {
         if (bridge.fs.existsSync(target.staged)) bridge.fs.rmSync(target.staged, { recursive: true, force: true });
-        steps.push('staged copy removed');
+        record('staged copy removed');
     } catch { /* 副本删不掉不影响主流程 */ }
 
     return { ok: true, message: `已从 profile ${target.profile} 撤销接入`, steps };

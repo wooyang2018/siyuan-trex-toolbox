@@ -168,8 +168,25 @@ function partB() {
 
 // ===================== Part C: 真实 SiYuan 端到端 =====================
 
+/**
+ * HTML → 渲染后纯文本。
+ *
+ * 先删标签再解实体：文本里如果真出现了 `&lt;p&gt;` 这种字面量，也不会被当成标签吃掉。
+ * 属性（含 `<a href>`）自然被丢弃 —— 这正是生产代码看到的 DOM 文本节点。
+ */
+function htmlToText(html) {
+  return String(html || "")
+    .replace(/<(script|style)[\s\S]*?<\/\1>/gi, "")
+    .replace(/<br\s*\/?>/gi, "\n")
+    .replace(/<[^>]*>/g, "")
+    .replace(/&nbsp;/g, " ")
+    .replace(/&lt;/g, "<").replace(/&gt;/g, ">")
+    .replace(/&quot;/g, '"').replace(/&#39;/g, "'")
+    .replace(/&amp;/g, "&");
+}
+
 async function partC() {
-  console.log("\n\x1b[36mPart C: 真实 SiYuan 文档端到端 (blocks.content 纯文本基准)\x1b[0m");
+  console.log("\n\x1b[36mPart C: 真实 SiYuan 文档端到端 (以渲染后纯文本为基准)\x1b[0m");
 
   try {
     await siyuanPost('/api/system/version', {});
@@ -216,16 +233,29 @@ async function testRealBlock(row, tag) {
     return;
   }
   if (!kramdown) {
-    console.log(`  \x1b[33m⚠ ${label} kramdown 为空\x1b[0m`);
+    console.log(`  \x1b[33m⚠ ${label} kramdown 为空（多半在已关闭的笔记本里），跳过\x1b[0m`);
     return;
   }
+
+  // 搜索基准必须是「渲染后的纯文本」，不是 blocks.content：
+  // 思源把链接序列化进 content 时会写成 "文字 空格 href"，而实际渲染出来的文本节点
+  // 里没有 URL（生产代码 findRangeInFlat 匹配的就是 DOM 文本节点）。
+  // 拿 content 当基准会把「链接块」误判成 bug —— 这正是这条用例以前红的原因。
+  let rendered = "";
+  try {
+    const dom = await siyuanPost('/api/block/getBlockDOM', { id });
+    rendered = htmlToText(dom?.dom || "");
+  } catch (e) {
+    console.log(`  \x1b[33m⚠ ${label} 取渲染文本失败，退回 blocks.content: ${e.message}\x1b[0m`);
+  }
+  const haystack = rendered || content;
 
   // 场景 1: 整块锚定
   const rawMd = stripKramdownIAL(kramdown);
   const anchorWhole = computeAnchor(rawMd, 0, rawMd.length);
   assertTrue(`${label} 整块 before/after 为空`, !anchorWhole.anchor_before && !anchorWhole.anchor_after);
   const sk1 = extractSearchKey(anchorWhole.anchor_text);
-  assertIncludesNoWS(`${label} 整块 searchKey 命中 content`, content, sk1);
+  assertIncludesNoWS(`${label} 整块 searchKey 命中渲染文本`, haystack, sk1);
 
   // 场景 2: 选中文本锚定
   const markMatch = kramdown.match(/(\*\*[^*]+\*\*|`[^`]+`|\[[^\]]+\]\([^)]+\)|~~[^~]+~~)/);
@@ -236,7 +266,7 @@ async function testRealBlock(row, tag) {
       const anchorSel = computeAnchor(kramdown, selStart, selEnd);
       assertTrue(`${label} 选中锚定 before/after 非空`, anchorSel.anchor_before || anchorSel.anchor_after);
       const sk2 = extractSearchKey(anchorSel.anchor_text);
-      assertIncludes(`${label} 选中 searchKey 命中 content`, content, sk2);
+      assertIncludes(`${label} 选中 searchKey 命中渲染文本`, haystack, sk2);
     } else {
       console.log(`  \x1b[33m⚠ ${label} 选区定位失败，跳过\x1b[0m`);
     }

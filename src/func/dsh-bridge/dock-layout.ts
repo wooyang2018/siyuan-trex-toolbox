@@ -71,10 +71,10 @@ export function buildDockLayout(useWebview: boolean): DockLayout {
         'text-align:center;gap:6px;padding:16px;box-sizing:border-box;';
     dropHint.innerHTML = useWebview
         ? `<span style="font-size:22px;">⌨️</span>
-           <span>松开鼠标，将块 ID 插入光标处</span>
+           <span>松开鼠标，将选中文本或块引用插入光标处</span>
            <span style="font-size:11px;opacity:0.7;">（桌面端直接注入，无需粘贴）</span>`
         : `<span style="font-size:22px;">📋</span>
-           <span>松开鼠标，块 ID 将复制到剪贴板</span>
+           <span>松开鼠标，选中文本或块引用将复制到剪贴板</span>
            <span style="font-size:11px;opacity:0.7;">在 AI 输入框中 Ctrl+V 粘贴即可</span>`;
 
     // ── 等待容器（z-index:10，URL 未配置或加载失败时显示）──

@@ -17,7 +17,8 @@ interface IArgs {
 const CATEGORY_LABELS: Record<SettingCategory, string> = {
     toggles: "功能开关",
     pomodoro: "番茄钟",
-    dsh: "DeepSeek Harness 侧边栏",
+    // 导航栏只有 168px 宽，长名字会折行；DSH 的品牌名留在模块卡标题与面板里说明
+    dsh: "AI 侧边栏",
     websocket: "WebSocket",
 };
 
@@ -102,14 +103,14 @@ const App: Component<IArgs> = (props) => {
                             classList={{ [css.navItemActive]: current() === category }}
                             onClick={() => setActive(category)}
                         >
-                            <span>{CATEGORY_LABELS[category]}</span>
+                            <span class={css.navLabel}>{CATEGORY_LABELS[category]}</span>
                             <span class={css.navCount}>{groupedModules()[category].length}</span>
                         </button>
                     )}
                 </For>
             </nav>
             <div class={css.content}>
-                <div class={css.contentTitle}>{CATEGORY_LABELS[current()]}</div>
+                {/* 不再重复画一级标题：左侧导航已经高亮当前分类，重复一遍只挤占纵向空间 */}
                 <Show when={current() === "toggles"} fallback={
                     <div class={css.moduleList}>
                         <For each={groupedModules()[current()]}>
