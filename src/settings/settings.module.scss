@@ -76,13 +76,6 @@
     box-sizing: border-box;
 }
 
-.contentHint {
-    font-size: 12px;
-    line-height: 1.6;
-    color: var(--b3-theme-on-surface, #888);
-    margin: 0 0 12px;
-}
-
 /* 「功能开关」页内的视觉分组：只有分隔标题，不需要点击 */
 .group + .group {
     margin-top: 20px;

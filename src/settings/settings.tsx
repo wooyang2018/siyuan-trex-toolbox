@@ -124,9 +124,6 @@ const App: Component<IArgs> = (props) => {
                         </For>
                     </div>
                 }>
-                    <div class={css.contentHint}>
-                        下列模块只有开关，没有额外配置项。改动立即生效。
-                    </div>
                     <For each={toggleGroups()}>
                         {(group) => (
                             <div class={css.group}>
