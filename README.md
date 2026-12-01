@@ -67,11 +67,10 @@ A feature-rich SiYuan Note plugin that integrates various practical tools to enh
 - **拖拽联动**：把选中的文字拖进侧栏只发这段文字；拖整块（块标、图片、表格）只发一行 meta 引用
   `<siyuan-block id="…" type="paragraph" doc="…" anchor="…" />`，由 DSH 自己按 ID 取内容，不搬运整块正文
   （格式是设置里的模板；想恢复整块 Markdown，把「拖块载荷」切成 Markdown）
-- 提示词芯片：把 `{{selection}}`、`{{docId}}`、`{{docTitle}}` 代入模板后发送
 - 与思源菜单联动，右击即可把上下文交给 DSH：
-  - **块标菜单** → `DSH`：发送块的 Markdown、块 ID，或套用提示词预设
+  - **块标菜单** → `DSH`：发送块的 Markdown 或块 ID
   - **文档标题 / 文档树菜单** → `DSH`：发送「文档 ID + 标题」或整篇 Markdown
-  - **编辑器右键** → `DSH`：发送选中内容，或套用提示词预设
+  - **编辑器右键** → `DSH`：发送选中内容
 - 侧边栏没打开时会自动展开；浏览器端跨域无法注入时降级为复制到剪贴板
 
 **适用场景**：边看笔记边让 AI 润色、翻译、扩写、整理结构，不需要离开思源

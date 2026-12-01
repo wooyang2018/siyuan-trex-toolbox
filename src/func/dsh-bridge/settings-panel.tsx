@@ -4,15 +4,16 @@
  * 从 `index.tsx` 拆出来，只通过 props 拿运行时依赖（配置对象、持久化函数、
  * DSH 接入所需的路径与探测），不反向 import 模块状态，避免循环依赖。
  *
- * 没有「地址列表」：侧栏只连 DSH，地址由 DSH 侧自动落盘。
+ * 排版跟随「番茄钟 / WebSocket」两页：一行一个事实或一项配置（左侧标签 + 灰色
+ * 说明，右侧一个控件），不自绘带边框的卡片，也不做折叠。没有「地址列表」：
+ * 侧栏只连 DSH，地址由 DSH 侧自动落盘。
  */
-import { For, Show, createSignal, onMount, type JSX } from 'solid-js';
-import { createStore } from 'solid-js/store';
+import { Show, createSignal, onMount, type JSX } from 'solid-js';
 import { showMessage } from 'siyuan';
 
 import Form from '@/libs/components/Form';
 import { SelectInput } from '@/libs/components/Elements';
-import type { BlockDragPayload, DockConfig, PromptPreset } from './dock-controller';
+import type { BlockDragPayload, DockConfig } from './dock-controller';
 import type { DshEndpoint } from './dsh-token';
 import { DEFAULT_BLOCK_REF_TEMPLATE } from './block-payload';
 import {
@@ -33,7 +34,6 @@ import {
 
 export interface SettingsPanelProps {
     config: DockConfig;
-    defaultPrompts: PromptPreset[];
     saveConfig: () => void | Promise<void>;
     getAppPath: () => string;
     setAppPath: (value: string) => void;
@@ -119,66 +119,28 @@ const formatStamp = (value: string): string => {
     return date.toLocaleTimeString('zh-CN', { hour12: false });
 };
 
-interface ExecutableFieldProps {
-    appPath: () => string;
-    setAppPath: (value: string) => void;
-    probe: () => ExecutableProbe | null;
-    /** 值变了要重新探测（面板状态依赖可执行文件） */
-    onChanged: () => void;
-}
+const CONTROL_STYLE = {
+    padding: '0 10px', height: '26px', 'font-size': '12px', 'min-height': '0',
+} as const;
 
-/**
- * DSH 程序路径：先把探测到的值摆出来，用户不用手填。
- *
- * 输入框只在「探测不到」或用户主动点「手动指定」时出现 —— 一个默认空的输入框
- * 会让人以为必须自己去安装目录里找 exe。
- */
-function ExecutableField(props: ExecutableFieldProps): JSX.Element {
-    const [editing, setEditing] = createSignal(false);
-    const detected = () => props.probe()?.path ?? null;
-    const effective = () => props.appPath().trim() || detected() || '';
-    const verified = () => props.probe()?.verified ?? false;
-
-    return (
-        <div style={{ 'margin-top': '4px', 'font-size': '12px', 'line-height': '1.9' }}>
-            <div style={{ display: 'flex', gap: '6px', 'align-items': 'baseline', 'flex-wrap': 'wrap' }}>
-                <span style={{ opacity: '0.8' }}>DSH 程序：</span>
-                <Show when={effective()}
-                    fallback={<span style={{ color: 'var(--b3-theme-error)' }}>没有自动探测到</span>}>
-                    <code style={{ 'word-break': 'break-all' }}>{effective()}</code>
-                </Show>
-                <Show when={effective() && !props.appPath().trim()}>
-                    <span style={{ opacity: '0.6' }}>
-                        {verified() ? '已确认是 DSH 安装' : '未确认是 DSH 安装'}
-                    </span>
-                </Show>
-                <button class="b3-button b3-button--text"
-                    style={{ padding: '0 4px', height: '20px', 'font-size': '12px', 'min-height': '0' }}
-                    onClick={() => setEditing(!editing())}>{editing() ? '收起' : '手动指定'}</button>
-            </div>
-            <Show when={editing()}>
-                <Form.Input type="textinput" key="dsh-app-path"
-                    value={effective()} placeholder="自动探测失败时填 DSH 可执行文件"
-                    style={{ width: '100%', 'margin-top': '4px' }} fn_size={false}
-                    changed={(v) => { props.setAppPath(v); props.onChanged(); }} />
-                <Show when={!detected() && (props.probe()?.candidates.length ?? 0) > 0}>
-                    <div style={{ opacity: '0.55', 'word-break': 'break-all' }}>
-                        探测过：{props.probe()!.candidates.join(' ｜ ')}
-                    </div>
-                </Show>
-            </Show>
-        </div>
-    );
-}
+/** 说明文字走 innerHTML，路径/依赖这类用户可见值要先转义 */
+const escapeHtml = (value: string): string =>
+    (value ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;');
 
 type PrimaryMode = 'install' | 'update' | 'uninstall' | 'retry' | 'none';
 
 /**
- * 接入状态卡：一行徽标说结论，几行只读事实说依据，一个主按钮做当前该做的事。
+ * 接入区：一行一个事实，右侧只放该行自己的控件。
  *
- * - 未接入 → 「接入 DSH」；已接入且有新内容 → 「更新 bundle」；一致 → 「已是最新」（不可点）。
- * - 「撤销接入」是危险动作，收进 ⋯ 里二次确认，不占主区域。
- * - 被「DSH 还在运行」拦下时不弹确认框：原地给一个「我已退出，继续」。
+ * - 状态行：结论 + 状态点 + 主按钮（接入 / 修复接入 / 更新 bundle / 已是最新）。
+ * - profile / 进程 / bundle / 程序：只读事实，各自配一个动作（重新检测 / 复制诊断 /
+ *   手动指定）。
+ * - 错误与被拦不弹窗：出现时就地多一行提示 + 一个「我已退出，继续」。
+ * - 撤销是危险动作，单独一行并二次确认。
  */
 function DshBootstrapSection(props: BootstrapSectionProps): JSX.Element {
     const [state, setState] = createSignal<DshState>({ kind: 'unknown', reason: '检测中…' });
@@ -190,17 +152,19 @@ function DshBootstrapSection(props: BootstrapSectionProps): JSX.Element {
     const [message, setMessage] = createSignal('');
     const [steps, setSteps] = createSignal<string[]>([]);
     const [appPath, setAppPath] = createSignal(props.getAppPath());
-    const [menuOpen, setMenuOpen] = createSignal(false);
+    const [editingPath, setEditingPath] = createSignal(false);
     const [confirmRemove, setConfirmRemove] = createSignal(false);
 
+    const endpoint = () => props.endpoint();
+
     const describeEndpoint = (): string => {
-        const endpoint = props.endpoint();
-        if (endpoint.kind === 'ready') {
-            let host = endpoint.url;
-            try { host = new URL(endpoint.url).host; } catch { /* 保底显示原串 */ }
-            return `${host}（记录于 ${formatStamp(endpoint.writtenAt)}）`;
+        const current = endpoint();
+        if (current.kind === 'ready') {
+            let host = current.url;
+            try { host = new URL(current.url).host; } catch { /* 保底显示原串 */ }
+            return `${host}（记录于 ${formatStamp(current.writtenAt)}）`;
         }
-        return endpoint.reason === 'bad-record' ? '记录文件格式不对' : '还没有拿到';
+        return current.reason === 'bad-record' ? '记录文件格式不对' : '还没有拿到地址';
     };
 
     const profileName = (): string => {
@@ -212,7 +176,7 @@ function DshBootstrapSection(props: BootstrapSectionProps): JSX.Element {
         const current = state();
         if (current.kind === 'installed') {
             return drift()?.changed
-                ? { label: '已接入 · 有更新', color: 'var(--b3-theme-warning, #d9a007)' }
+                ? { label: '有更新', color: 'var(--b3-theme-warning, #d9a007)' }
                 : { label: '已接入', color: 'var(--b3-theme-success, #3a9d5d)' };
         }
         if (current.kind === 'registered-only') return { label: '接入不完整', color: 'var(--b3-theme-warning, #d9a007)' };
@@ -220,13 +184,16 @@ function DshBootstrapSection(props: BootstrapSectionProps): JSX.Element {
         return { label: '无法检测', color: 'var(--b3-theme-error)' };
     };
 
-    const detailLine = (): string => {
+    /** 状态行的说明：一句话结论 */
+    const statusText = (): string => {
         const current = state();
         switch (current.kind) {
             case 'installed':
-                return `依赖 ${current.status.specifier ?? current.status.resolvedDir}`;
+                return drift()?.changed
+                    ? 'bundle 已装好，但插件里有新内容，可以一键更新'
+                    : '已接入，与插件内置的 bundle 一致';
             case 'registered-only':
-                return `bundle 已注册，但 node_modules 里解析不到（${current.status.specifier ?? 'package.json 里没有这条依赖'}）`;
+                return 'profile 里登记过了，但 node_modules 解析不到这个包';
             case 'not-installed':
                 return `目标 profile「${current.target.profile}」还没装`;
             default:
@@ -234,22 +201,51 @@ function DshBootstrapSection(props: BootstrapSectionProps): JSX.Element {
         }
     };
 
-    const livenessLine = (): string => {
-        const current = alive();
-        if (!current) return 'DSH：探测中…';
-        return `DSH：${current.running ? '运行中' : '已退出'} · ${current.reason}`;
+    /** profile 行的说明 */
+    const profileText = (): string => {
+        const current = state();
+        if (current.kind === 'unknown') return '—';
+        const target = `profile「${current.target.profile}」`;
+        return current.status.specifier
+            ? `${target} · 依赖 <code>${escapeHtml(current.status.specifier)}</code>`
+            : `${target} · 没有依赖记录`;
     };
 
-    const driftLine = (): string => {
+    /** 进程行的说明 */
+    const livenessText = (): string => {
+        const current = alive();
+        if (!current) return `探测中…（${describeEndpoint()}）`;
+        return `${current.running ? '运行中' : '已退出'} · ${current.reason}`;
+    };
+
+    /** bundle 行的说明 */
+    const bundleText = (): string => {
         const current = drift();
-        if (!current) return 'bundle：比对不可用';
-        if (!current.available) return `bundle：${current.reason ?? '无法比对'}`;
+        if (!current) return '比对不可用';
+        if (!current.available) return current.reason ?? '无法比对';
         if (!current.changed) {
-            return `bundle ${current.sourceVersion || '—'} · 与插件内置一致（${current.files} 个文件）`;
+            return `${current.sourceVersion || '—'} · 与插件内置一致（${current.files} 个文件）`;
         }
         const from = current.installedVersion ? `profile ${current.installedVersion}` : 'profile 里是旧内容';
         const to = current.sourceVersion ? `内置 ${current.sourceVersion}` : '插件里有新内容';
-        return `bundle 需要更新：${from} → ${to}`;
+        return `${from} → ${to}`;
+    };
+
+    /** 程序行的说明 */
+    const programText = (): string => {
+        const detected = exe()?.path ?? null;
+        const manual = appPath().trim();
+        const effective = manual || detected || '';
+        if (!effective) return '没有自动探测到，可手动指定';
+        if (manual) return `<code>${escapeHtml(effective)}</code>（手动指定）`;
+        return `<code>${escapeHtml(effective)}</code> · ${exe()?.verified ? '已确认是 DSH 安装' : '未确认是 DSH 安装'}`;
+    };
+
+    const candidatesText = (): string => {
+        const candidates = exe()?.candidates ?? [];
+        return candidates.length
+            ? `探测过：${candidates.map((item) => escapeHtml(item)).join(' ｜ ')}`
+            : '自动探测没有找到候选路径';
     };
 
     const primary = (): { label: string; mode: PrimaryMode } => {
@@ -339,10 +335,10 @@ function DshBootstrapSection(props: BootstrapSectionProps): JSX.Element {
         const lines = [
             `profile: ${profileName()}`,
             `state: ${state().kind}`,
-            `detail: ${detailLine()}`,
-            `liveness: ${livenessLine()}`,
-            `bundle: ${driftLine()}`,
-            `endpoint: ${describeEndpoint()}`,
+            `detail: ${statusText()}`,
+            `dependency: ${profileText()}`,
+            `liveness: ${livenessText()}`,
+            `bundle: ${bundleText()}`,
             `executable: ${exe()?.path ?? '(未探测到)'}`,
             ...steps(),
         ];
@@ -358,121 +354,103 @@ function DshBootstrapSection(props: BootstrapSectionProps): JSX.Element {
         }
     };
 
-    const smallButton = {
-        padding: '0 6px', height: '22px', 'font-size': '12px', 'min-height': '0',
-    } as const;
+    const isInstalled = (): boolean => {
+        const current = state();
+        return current.kind === 'installed' || current.kind === 'registered-only';
+    };
 
     return (
-        <Form.Wrap
-            title="接入 DeepSeek Harness"
-            description={`把插件自带的 <code>${BUNDLE_PACKAGE}</code> 装进本机的 DSH profile。写入 profile 需要 DSH 已退出；bundle 内容有更新时主按钮会变成「更新 bundle」，刷新暂存副本即可，不用重跑安装。`}
-            direction="row"
-        >
-            <div style={{
-                border: '1px solid var(--b3-border-color)', 'border-radius': '6px',
-                padding: '10px 12px', 'font-size': '12px', 'line-height': '1.9',
-            }}>
-                {/* 第一行：状态徽标 + 主操作 */}
-                <div style={{ display: 'flex', gap: '8px', 'align-items': 'center', 'flex-wrap': 'wrap' }}>
-                    <span style={{ display: 'inline-flex', 'align-items': 'center', gap: '5px', 'font-weight': '600' }}>
-                        <span style={{
-                            width: '7px', height: '7px', 'border-radius': '50%',
-                            background: badge().color, display: 'inline-block',
-                        }} />
-                        {badge().label}
+        <>
+            <Form.Wrap title="接入状态" description={statusText()}>
+                <div style={{ display: 'flex', gap: '8px', 'align-items': 'center', 'justify-content': 'flex-end' }}>
+                    <span style={{ color: badge().color, 'white-space': 'nowrap', 'font-size': '12px' }}>
+                        ● {badge().label}
                     </span>
-                    <span style={{ opacity: '0.7' }}>profile「{profileName()}」</span>
-                    <span style={{ flex: '1' }} />
-                    <button class="b3-button"
-                        style={{ ...smallButton, 'min-width': '92px' }}
+                    <button class="b3-button" style={CONTROL_STYLE}
                         disabled={running() || primary().mode === 'none'}
                         onClick={() => void start(primary().mode)}>
                         {running() ? '执行中…' : primary().label}
                     </button>
-                    <button class="b3-button b3-button--text" title="更多操作"
-                        style={{ ...smallButton, padding: '0 4px' }}
-                        disabled={running()}
-                        onClick={() => setMenuOpen(!menuOpen())}>⋯</button>
                 </div>
+            </Form.Wrap>
 
-                {/* 只读事实 */}
-                <div style={{ opacity: '0.8' }}>{detailLine()}</div>
-                <div style={{ opacity: '0.8' }}>{livenessLine()}</div>
-                <div style={{ opacity: '0.8' }}>{driftLine()}</div>
-                <div style={{ opacity: '0.55' }}>当前地址：{describeEndpoint()}</div>
+            <Form.Wrap title="profile" description={profileText()}>
+                <button class="b3-button b3-button--outline" style={CONTROL_STYLE}
+                    disabled={running()}
+                    onClick={refresh}>重新检测</button>
+            </Form.Wrap>
 
-                <Show when={menuOpen()}>
-                    <div style={{
-                        'margin-top': '6px', 'padding-top': '6px', display: 'flex', gap: '10px', 'flex-wrap': 'wrap',
-                        'border-top': '1px dashed var(--b3-border-color)',
-                    }}>
-                        <button class="b3-button b3-button--text" style={smallButton}
-                            onClick={() => { setMenuOpen(false); refresh(); }}>重新检测</button>
-                        <button class="b3-button b3-button--text" style={smallButton}
-                            onClick={copyDiagnostics}>复制诊断信息</button>
-                        <Show when={state().kind !== 'not-installed'}>
-                            <button class="b3-button b3-button--text"
-                                style={{ ...smallButton, color: 'var(--b3-theme-error)' }}
-                                onClick={() => { setMenuOpen(false); setConfirmRemove(true); }}>撤销接入…</button>
-                        </Show>
+            <Form.Wrap title="DSH 进程" description={livenessText()}>
+                <button class="b3-button b3-button--outline" style={CONTROL_STYLE}
+                    disabled={running()}
+                    onClick={copyDiagnostics}>复制诊断信息</button>
+            </Form.Wrap>
+
+            <Form.Wrap title="bundle" description={bundleText()} />
+
+            <Form.Wrap title="DSH 程序" description={programText()}>
+                <button class="b3-button b3-button--outline" style={CONTROL_STYLE}
+                    disabled={running()}
+                    onClick={() => setEditingPath(!editingPath())}>{editingPath() ? '收起' : '手动指定'}</button>
+            </Form.Wrap>
+
+            <Show when={editingPath()}>
+                <Form.Wrap title="手动指定路径" description={candidatesText()}>
+                    <Form.Input type="textinput" key="dsh-app-path"
+                        value={appPath() || exe()?.path || ''}
+                        placeholder="例如 D:\deepseek-harness\DeepSeek Harness.exe"
+                        style={{ width: '280px' }} fn_size={false}
+                        changed={(value) => {
+                            setAppPath(value);
+                            props.setAppPath(value);
+                            refresh();
+                        }} />
+                </Form.Wrap>
+            </Show>
+
+            <Show when={blocked()}>
+                <Form.Wrap title="需要确认" description={blocked()!.message}>
+                    <div style={{ display: 'flex', gap: '8px' }}>
+                        <button class="b3-button b3-button--outline" style={CONTROL_STYLE}
+                            onClick={() => {
+                                const mode = blocked()!.mode;
+                                setBlocked(null);
+                                void start(mode, true);
+                            }}>我已退出，继续</button>
+                        <button class="b3-button b3-button--text" style={CONTROL_STYLE}
+                            onClick={() => setBlocked(null)}>知道了</button>
                     </div>
-                </Show>
+                </Form.Wrap>
+            </Show>
 
-                <Show when={confirmRemove()}>
-                    <div style={{
-                        'margin-top': '6px', padding: '8px 10px', 'border-radius': '4px',
-                        border: '1px solid var(--b3-theme-error)',
-                    }}>
-                        撤销会从 profile 移除依赖与 bundle 注册，并删除暂存副本。
-                        <div style={{ display: 'flex', gap: '8px', 'margin-top': '6px' }}>
-                            <button class="b3-button b3-button--outline" style={smallButton}
+            <Show when={message()}>
+                <Form.Wrap title="最近一次操作" description={message()} direction="row">
+                    <Show when={steps().length}>
+                        <div style={{ 'font-family': 'monospace', 'font-size': '11px', opacity: '0.7', 'line-height': '1.7' }}>
+                            {steps().join(' → ')}
+                        </div>
+                    </Show>
+                </Form.Wrap>
+            </Show>
+
+            <Form.Wrap title="撤销接入" description={`从 profile 移除 ${BUNDLE_PACKAGE} 的依赖与注册；不会动你自己的 checkout`}>
+                <Show when={!confirmRemove()}
+                    fallback={
+                        <div style={{ display: 'flex', gap: '8px' }}>
+                            <button class="b3-button b3-button--outline" style={CONTROL_STYLE}
+                                disabled={running()}
                                 onClick={() => { setConfirmRemove(false); void start('uninstall'); }}>确认撤销</button>
-                            <button class="b3-button b3-button--text" style={smallButton}
+                            <button class="b3-button b3-button--text" style={CONTROL_STYLE}
                                 onClick={() => setConfirmRemove(false)}>取消</button>
                         </div>
-                    </div>
+                    }>
+                    <button class="b3-button b3-button--outline"
+                        style={{ ...CONTROL_STYLE, color: 'var(--b3-theme-error)' }}
+                        disabled={running() || !isInstalled()}
+                        onClick={() => setConfirmRemove(true)}>撤销接入…</button>
                 </Show>
-
-                <Show when={blocked()}>
-                    <div style={{
-                        'margin-top': '6px', padding: '8px 10px', 'border-radius': '4px',
-                        border: '1px solid var(--b3-theme-warning, #d9a007)',
-                    }}>
-                        <div>{blocked()!.message}</div>
-                        <div style={{ display: 'flex', gap: '8px', 'margin-top': '6px' }}>
-                            <button class="b3-button b3-button--outline" style={smallButton}
-                                onClick={() => {
-                                    const mode = blocked()!.mode;
-                                    setBlocked(null);
-                                    void start(mode, true);
-                                }}>我已退出，继续</button>
-                            <button class="b3-button b3-button--text" style={smallButton}
-                                onClick={() => setBlocked(null)}>知道了</button>
-                        </div>
-                    </div>
-                </Show>
-
-                <Show when={message()}>
-                    <div style={{
-                        'margin-top': '6px', padding: '8px 10px', 'border-radius': '4px',
-                        'background-color': 'var(--b3-theme-surface)',
-                    }}>
-                        <div>{message()}</div>
-                        <Show when={steps().length}>
-                            <div style={{ 'margin-top': '4px', opacity: '0.65', 'font-family': 'monospace', 'font-size': '11px' }}>
-                                <For each={steps()}>{(step) => <div>· {step}</div>}</For>
-                            </div>
-                        </Show>
-                    </div>
-                </Show>
-
-                <ExecutableField
-                    appPath={appPath}
-                    setAppPath={(value) => { setAppPath(value); props.setAppPath(value); }}
-                    probe={exe}
-                    onChanged={refresh} />
-            </div>
-        </Form.Wrap>
+            </Form.Wrap>
+        </>
     );
 }
 
@@ -481,91 +459,14 @@ function DshBootstrapSection(props: BootstrapSectionProps): JSX.Element {
 // =====================================================================
 
 export function DshBridgeSettingPanel(props: SettingsPanelProps): JSX.Element {
-    const config = props.config;
-
-    // ── 提示词设置 ──
-    const [prompts, setPrompts] = createStore<PromptPreset[]>([...config.prompts]);
-
-    const syncPromptsAndSave = () => { config.prompts = [...prompts]; props.saveConfig(); };
-
-    const handlePromptChange = (i: number, field: keyof PromptPreset, v: string) => {
-        setPrompts(i, field, v); syncPromptsAndSave();
-    };
-    const handlePromptAdd = () => {
-        setPrompts(prompts.length, {
-            id: Date.now().toString(),
-            icon: '💬', name: '', template: ''
-        });
-        syncPromptsAndSave();
-    };
-    const handlePromptDelete = (i: number) => {
-        setPrompts(prev => prev.filter((_, idx) => idx !== i));
-        syncPromptsAndSave();
-    };
-    const handleResetPrompts = () => {
-        const defaults = props.defaultPrompts.map(p => ({ ...p }));
-        setPrompts(defaults);
-        config.prompts = [...defaults];
-        props.saveConfig();
-    };
-
     return (
-        <div class="config__tab-container">
-            {/* ── 提示词预设 ── */}
-            <Form.Wrap
-                title="提示词预设"
-                description="点击侧边栏中的提示词芯片，模板内容会被解析后发送到 AI。支持变量：{{selection}} 当前选中文本、{{docTitle}} 文档标题、{{docId}} 文档 ID"
-                direction="row"
-            >
-                <For each={prompts}>
-                    {(entry, i) => (
-                        <div style={{
-                            display: 'flex', gap: '6px', 'align-items': 'flex-start',
-                            'margin-bottom': '8px', 'padding-bottom': '8px',
-                            'border-bottom': '1px dashed var(--b3-border-color)'
-                        }}>
-                            {/* 图标 */}
-                            <Form.Input type="textinput" key={`picon-${i()}`}
-                                value={entry.icon} placeholder="🔬"
-                                style={{ width: '48px', 'text-align': 'center' }} fn_size={false}
-                                changed={(v) => handlePromptChange(i(), 'icon', v)} />
-                            {/* 名称 */}
-                            <Form.Input type="textinput" key={`pname-${i()}`}
-                                value={entry.name} placeholder="提示词名称"
-                                style={{ width: '120px' }} fn_size={false}
-                                changed={(v) => handlePromptChange(i(), 'name', v)} />
-                            {/* 模板 */}
-                            <Form.Input type="textarea" key={`ptemplate-${i()}`}
-                                value={entry.template}
-                                placeholder="模板内容，支持 {{selection}} {{docTitle}} {{docId}}"
-                                style={{ flex: '1', 'min-height': '60px', 'font-size': '12px' }}
-                                changed={(v) => handlePromptChange(i(), 'template', v)} />
-                            {/* 删除 */}
-                            <button class="b3-button b3-button--outline"
-                                style={{ padding: '2px 8px', height: '26px', 'flex-shrink': '0' }}
-                                onClick={() => handlePromptDelete(i())}>删除</button>
-                        </div>
-                    )}
-                </For>
-                <div style={{ display: 'flex', gap: '8px', 'margin-top': '4px' }}>
-                    <button class="b3-button b3-button--outline"
-                        style={{ width: 'fit-content' }}
-                        onClick={handlePromptAdd}>+ 添加提示词</button>
-                    <button class="b3-button b3-button--outline"
-                        style={{ width: 'fit-content', opacity: '0.7' }}
-                        onClick={handleResetPrompts}>↺ 恢复默认</button>
-                </div>
-            </Form.Wrap>
-
-            {/* ── 拖拽载荷 ── */}
-            <DragPayloadSection config={config} saveConfig={props.saveConfig} />
-
-            {/* ── DSH 接入 ── */}
+        <>
+            <DragPayloadSection config={props.config} saveConfig={props.saveConfig} />
             <DshBootstrapSection
                 getAppPath={props.getAppPath}
                 setAppPath={props.setAppPath}
                 options={props.bootstrapOptions}
                 endpoint={props.endpoint} />
-        </div>
+        </>
     );
 }

@@ -6,9 +6,6 @@
  */
 
 export interface DockLayout {
-    promptBar: HTMLDivElement;
-    chipsContainer: HTMLDivElement;
-    toggleBtn: HTMLButtonElement;
     mediaContainer: HTMLDivElement;
     dropHint: HTMLDivElement;
     waitingEl: HTMLDivElement;
@@ -35,26 +32,6 @@ export function buildDockLayout(useWebview: boolean): DockLayout {
         `<line x1="12" y1="8" x2="12" y2="12"/>` +
         `<line x1="12" y1="16" x2="12.01" y2="16"/>` +
         `</svg>`;
-
-    // ── 提示词栏 ──
-    const promptBar = document.createElement('div');
-    promptBar.style.cssText =
-        'flex:none;border-bottom:1px solid var(--b3-border-color);' +
-        'background:var(--b3-theme-surface);' +
-        'display:flex;flex-wrap:wrap;align-items:center;gap:4px;padding:3px 4px 3px 6px;';
-
-    const chipsContainer = document.createElement('div');
-    chipsContainer.style.cssText =
-        'display:flex;flex-wrap:wrap;gap:4px;flex:1;align-items:center;';
-
-    const toggleBtn = document.createElement('button');
-    toggleBtn.style.cssText =
-        'border:none;background:transparent;cursor:pointer;padding:1px 4px;' +
-        'color:var(--b3-theme-on-surface);font-size:10px;opacity:0.4;line-height:1;' +
-        'flex-shrink:0;margin-left:auto;';
-    toggleBtn.title = '收起/展开提示词栏';
-
-    promptBar.append(chipsContainer, toggleBtn);
 
     // ── 媒体容器 ──
     const mediaContainer = document.createElement('div');
@@ -110,7 +87,7 @@ export function buildDockLayout(useWebview: boolean): DockLayout {
     mediaContainer.append(waitingEl, authEl, dropHint);
 
     return {
-        promptBar, chipsContainer, toggleBtn, mediaContainer, dropHint, waitingEl,
+        mediaContainer, dropHint, waitingEl,
         authEl, authTitleEl, authDetailEl, authOpenBtn,
     };
 }

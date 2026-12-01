@@ -2,7 +2,7 @@
  * Dock 控制器
  *
  * 把原 initDock 闭包内的所有运行时状态封装成 class，
- * 按职责分组（媒体加载 / 拖拽 / 标签 / 提示词 / resize），
+ * 按职责分组（媒体加载 / 拖拽 / 标签 / resize），
  * 统一通过 dispose() 清理监听器和定时器。
  */
 
@@ -19,19 +19,10 @@ import { formatBlockReference, readBlockMeta, type BlockMeta } from './block-pay
 /** 把文本送进 AI 输入框的结果 */
 export type SendResult = 'injected' | 'clipboard';
 
-export interface PromptPreset {
-    id: string;
-    icon: string;
-    name: string;
-    template: string;
-}
-
 /** 拖整块时插入什么 */
 export type BlockDragPayload = 'meta' | 'markdown';
 
 export interface DockConfig {
-    prompts: PromptPreset[];
-    promptBarOpen: boolean;
     /** meta：只插一行块引用；markdown：插整块 Markdown（旧行为） */
     blockDragPayload: BlockDragPayload;
     /** meta 模式的模板，支持 {id} {type} {doc} {anchor} */
@@ -40,8 +31,6 @@ export interface DockConfig {
 
 /** 由调用方注入的副作用：避免本文件直接耦合 plugin/IO 层 */
 export interface DockDeps {
-    /** 解析提示词模板（替换 {{selection}} 等变量） */
-    resolveTemplate: (template: string) => Promise<string>;
     /** 文本复制到剪贴板（带降级） */
     copyToClipboard: (text: string) => void;
     /** 从 DOM 节点提取思源块 ID */
@@ -50,8 +39,6 @@ export interface DockDeps {
     blockIdFromTransfer: (dt: DataTransfer | null) => string | null;
     /** 当前活动文档 ID（meta 引用的 doc 字段） */
     currentDocId: () => string;
-    /** 配置变更后持久化（用于 promptBarOpen 等 dock 内部修改） */
-    saveConfig: () => void;
     /** 是否使用 webview（Electron 桌面端）；否则使用 iframe */
     useWebview: boolean;
     /** 获取块的 Markdown 内容（清理 IAL 后），失败时降级返回块 ID */
@@ -118,17 +105,15 @@ export class DockController {
             'border:1px solid var(--b3-border-color);border-radius:4px;';
 
         this.layout = buildDockLayout(this.deps.useWebview);
-        const { promptBar, mediaContainer } = this.layout;
-        this.dockEl.append(promptBar, mediaContainer);
+        const { mediaContainer } = this.layout;
+        this.dockEl.append(mediaContainer);
 
-        this.bindPromptToggle();
         this.bindDropHint();
         this.bindGlobalDrag();
         this.bindResize();
         this.bindEdgeDrag();
         this.bindAuthPanel();
 
-        this.renderPromptBar();
         this.updateDropHint();
         this.createMedia();
     }
@@ -205,98 +190,6 @@ export class DockController {
             clearTimeout(t);
             this[key] = null;
         }
-    }
-
-    // ===== 提示词栏 =====
-
-    private updatePromptBarVisibility = (): void => {
-        const open = this.cfg.promptBarOpen;
-        const { chipsContainer, promptBar, toggleBtn } = this.layout;
-        chipsContainer.style.display = open ? 'flex' : 'none';
-        // 折叠时 promptBar 只剩 toggle 按钮，收紧高度
-        promptBar.style.paddingBottom = open ? '3px' : '0';
-        promptBar.style.paddingTop = open ? '3px' : '0';
-        toggleBtn.textContent = open ? '▲' : '▼';
-    };
-
-    private renderPromptBar = (): void => {
-        const { chipsContainer, promptBar } = this.layout;
-        chipsContainer.innerHTML = '';
-
-        if (this.cfg.prompts.length === 0) {
-            promptBar.style.display = 'none';
-            return;
-        }
-        promptBar.style.display = 'flex';
-
-        this.cfg.prompts.forEach((preset) => {
-            const chip = this.buildPromptChip(preset);
-            chipsContainer.appendChild(chip);
-        });
-
-        this.updatePromptBarVisibility();
-    };
-
-    private buildPromptChip(preset: PromptPreset): HTMLButtonElement {
-        const chip = document.createElement('button');
-        chip.className = 'b3-button b3-button--outline';
-        chip.style.cssText =
-            'padding:1px 8px;font-size:11px;height:22px;line-height:1;' +
-            'display:inline-flex;align-items:center;gap:3px;flex-shrink:0;cursor:pointer;';
-        chip.title = preset.template;
-
-        const iconSpan = document.createElement('span');
-        iconSpan.textContent = preset.icon;
-        iconSpan.style.fontSize = '12px';
-
-        const nameSpan = document.createElement('span');
-        nameSpan.textContent = preset.name || preset.id;
-
-        chip.append(iconSpan, nameSpan);
-        chip.addEventListener('click', () => this.handlePromptClick(preset, chip));
-        return chip;
-    }
-
-    private async handlePromptClick(preset: PromptPreset, chip: HTMLButtonElement): Promise<void> {
-        if (!preset.template.trim()) {
-            showMessage('该提示词模板为空', 1500, 'error');
-            return;
-        }
-
-        chip.disabled = true;
-        chip.style.opacity = '0.5';
-
-        try {
-            const resolved = await this.deps.resolveTemplate(preset.template);
-
-            if (this.deps.useWebview && this.media) {
-                // 使用 webview 中心坐标，以命中焦点区域
-                const rect = (this.media as HTMLElement).getBoundingClientRect();
-                const cx = rect.left + rect.width / 2;
-                const cy = rect.top + rect.height / 2;
-                const result = await injectTextToWebview(this.media, resolved, cx, cy);
-                if (result === 'ok') {
-                    showMessage(`✓ ${preset.name}`, 1500, 'info');
-                } else {
-                    this.deps.copyToClipboard(resolved);
-                    showMessage('已复制到剪贴板，请在 AI 输入框粘贴', 2500, 'info');
-                }
-            } else {
-                this.deps.copyToClipboard(resolved);
-                showMessage('已复制到剪贴板，请在 AI 输入框粘贴', 2500, 'info');
-            }
-        } finally {
-            chip.disabled = false;
-            chip.style.opacity = '';
-        }
-    }
-
-    private bindPromptToggle(): void {
-        this.layout.toggleBtn.addEventListener('click', () => {
-            this.cfg.promptBarOpen = !this.cfg.promptBarOpen;
-            this.updatePromptBarVisibility();
-            this.deps.saveConfig();
-        });
     }
 
     // ===== 状态显示（等待 / 媒体）=====

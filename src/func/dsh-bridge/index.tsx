@@ -2,14 +2,14 @@
  * DeepSeek Harness 侧边栏模块
  *
  * @description 在侧边栏嵌入 DeepSeek Harness 的 Web GUI，地址由 DSH 侧自动提供；
- * 支持拖拽选中文本或块内容插入输入框、提示词预设，以及块/文档/选区右键直接发送。
+ * 支持拖拽选中文本或块引用插入输入框，以及块/文档/选区右键直接发送。
  */
 import type FMiscPlugin from "@/index";
-import { getBlockByID, getBlockKramdown } from "@/api";
+import { getBlockKramdown } from "@/api";
 import { getActiveDoc } from "@frostime/siyuan-plugin-kits";
 
-import { DockController, type BlockDragPayload, type DockConfig, type DockDeps, type PromptPreset, type SendResult } from './dock-controller';
-import { registerMenus, unregisterMenus, type TemplateVars } from './menus';
+import { DockController, type BlockDragPayload, type DockConfig, type DockDeps, type SendResult } from './dock-controller';
+import { registerMenus, unregisterMenus } from './menus';
 import { resolveDshEndpoint } from './dsh-token';
 import { DshBridgeSettingPanel } from './settings-panel';
 import { DEFAULT_BLOCK_REF_TEMPLATE } from './block-payload';
@@ -20,17 +20,6 @@ const BLOCK_ID_TEXT_TYPE = 'text/siyuan-block-id';
 const BLOCK_ID_PATTERN = /\b\d{14}-[0-9a-z]{7}\b/i;
 const CONFIG_STORAGE_NAME = 'dsh-bridge-config.json';
 
-const DEFAULT_PROMPTS: PromptPreset[] = [
-    { id: 'translate', icon: '🌐', name: '翻译',
-      template: '请将以下内容翻译成中文：\n\n{{selection}}' },
-    { id: 'research', icon: '🔬', name: 'Research & Summarize',
-      template: 'Please research and summarize the following topic:\n\n{{selection}}' },
-    { id: 'diagram', icon: '📊', name: 'Generate Diagram',
-      template: 'Please generate a Mermaid diagram to illustrate:\n\n{{selection}}' },
-    { id: 'polish', icon: '✨', name: '润色',
-      template: '请润色以下内容，使其更加流畅自然：\n\n{{selection}}' },
-];
-
 // ===== 模块元数据 =====
 export const name = 'DshBridge';
 export let enabled = false;
@@ -38,12 +27,11 @@ export let enabled = false;
 export const category: SettingCategory = 'dsh';
 export const declareSetting = {
     title: 'AI 侧边栏',
-    description: '在侧边栏嵌入 DeepSeek Harness（DSH）：拖拽选中文本或块引用进输入框、提示词预设、块/文档/选区右键直接发送',
+    description: '在侧边栏嵌入 DeepSeek Harness（DSH）：拖拽选中文本或块引用进输入框、块/文档/选区右键直接发送',
     toggle: { defaultEnabled: false },
     customPanel: () => (
         <DshBridgeSettingPanel
             config={config}
-            defaultPrompts={DEFAULT_PROMPTS}
             saveConfig={saveConfig}
             getAppPath={() => dshAppPath}
             setAppPath={(value) => { dshAppPath = value; void saveConfig(); }}
@@ -55,8 +43,6 @@ export const declareSetting = {
 
 // ===== 模块配置 =====
 const config: DockConfig = {
-    prompts: [...DEFAULT_PROMPTS] as PromptPreset[],
-    promptBarOpen: true,
     // 拖整块默认只发一行块引用；正文由 DSH 用 mcp__siyuan__* 自己取
     blockDragPayload: 'meta',
     blockRefTemplate: DEFAULT_BLOCK_REF_TEMPLATE,
@@ -116,45 +102,6 @@ const fetchBlockContent = async (blockId: string): Promise<string> => {
 
 // ===== 辅助：Electron webview 检测 =====
 const isElectronEnv = (): boolean => /electron/i.test(navigator.userAgent);
-
-// ===== 辅助：模板变量解析 =====
-/**
- * 解析提示词模板，替换以下变量：
- * - {{selection}} 当前选中文本（或调用方传入的内容）
- * - {{docId}}     当前文档 ID
- * - {{docTitle}}  当前文档标题
- *
- * 全部用函数式替换，避免内容里的 `$&`、`$1` 被当成替换模式。
- */
-const resolveTemplateWith = async (template: string, vars: TemplateVars = {}): Promise<string> => {
-    let result = template;
-    const docId = vars.docId ?? getActiveDoc() ?? '';
-
-    if (result.includes('{{selection}}')) {
-        const selection = vars.selection ?? window.getSelection()?.toString() ?? '';
-        result = result.replace(/\{\{selection\}\}/g, () => selection);
-    }
-
-    if (result.includes('{{docId}}')) {
-        result = result.replace(/\{\{docId\}\}/g, () => docId);
-    }
-
-    if (result.includes('{{docTitle}}')) {
-        let title = vars.docTitle ?? '';
-        if (!title && docId) {
-            try {
-                const doc = await getBlockByID(docId);
-                title = doc?.content ?? '';
-            } catch { /* ignore */ }
-        }
-        result = result.replace(/\{\{docTitle\}\}/g, () => title);
-    }
-
-    return result;
-};
-
-/** 提示词栏使用：变量取当前选中文本与当前文档 */
-const resolveTemplate = (template: string): Promise<string> => resolveTemplateWith(template);
 
 // ===== 模块状态 =====
 let plugin_: FMiscPlugin | null = null;
@@ -235,8 +182,6 @@ const sendToAgent = async (text: string): Promise<SendResult> => {
 const saveConfig = async () => {
     if (!plugin_) return;
     await plugin_.saveData(CONFIG_STORAGE_NAME, {
-        prompts: config.prompts,
-        promptBarOpen: config.promptBarOpen,
         blockDragPayload: config.blockDragPayload,
         blockRefTemplate: config.blockRefTemplate,
         dshAppPath,
@@ -249,11 +194,9 @@ function createDock(plugin: FMiscPlugin) {
     const useWebview = isElectronEnv();
 
     const deps: DockDeps = {
-        resolveTemplate,
         copyToClipboard,
         blockIdFromElement,
         blockIdFromTransfer,
-        saveConfig,
         useWebview,
         fetchBlockContent,
         resolveUrl: resolveDshEndpoint,
@@ -292,17 +235,11 @@ export function load(plugin: FMiscPlugin) {
 
     const start = () => {
         createDock(plugin);
-        registerMenus(plugin, {
-            sendText: sendToAgent,
-            resolveTemplateWith,
-            getPrompts: () => config.prompts,
-        });
+        registerMenus(plugin, { sendText: sendToAgent });
     };
 
     plugin.loadData(CONFIG_STORAGE_NAME).then((stored: any) => {
         if (stored) {
-            if (Array.isArray(stored.prompts)) config.prompts = stored.prompts;
-            if (typeof stored.promptBarOpen === 'boolean') config.promptBarOpen = stored.promptBarOpen;
             if (stored.blockDragPayload === 'meta' || stored.blockDragPayload === 'markdown') {
                 config.blockDragPayload = stored.blockDragPayload as BlockDragPayload;
             }
@@ -310,9 +247,6 @@ export function load(plugin: FMiscPlugin) {
                 config.blockRefTemplate = stored.blockRefTemplate;
             }
             if (typeof stored.dshAppPath === 'string') dshAppPath = stored.dshAppPath;
-        }
-        if (!Array.isArray(config.prompts) || !config.prompts.length) {
-            config.prompts = [...DEFAULT_PROMPTS];
         }
         start();
     }).catch(() => start());

@@ -3,9 +3,9 @@
  *
  * @description
  * 把「当前正在看的内容」一句话送进 AI 输入框，省掉手动复制粘贴或拖拽：
- * - 块标菜单：块的 Markdown、块 ID，或套用提示词预设
+ * - 块标菜单：块的 Markdown、块 ID
  * - 文档菜单：文档 ID + 标题、文档全文
- * - 编辑器右键：选中文本，或套用提示词预设
+ * - 编辑器右键：选中文本
  *
  * 所有发送都走 dsh-bridge 的 DockController；侧边栏没打开时由调用方先尝试打开，
  * 仍不可用则降级为复制到剪贴板。
@@ -13,25 +13,12 @@
 import { showMessage } from 'siyuan';
 
 import type FMiscPlugin from '@/index';
-import type { SendResult, PromptPreset } from './dock-controller';
+import type { SendResult } from './dock-controller';
 import { getBlockByID, getBlockKramdown } from '@/api';
-
-export interface TemplateVars {
-    /** 代替提示词模板里的 {{selection}} */
-    selection?: string;
-    /** 代替 {{docId}} */
-    docId?: string;
-    /** 代替 {{docTitle}} */
-    docTitle?: string;
-}
 
 export interface MenuDeps {
     /** 把文本送进 AI 输入框，返回注入结果 */
     sendText: (text: string) => Promise<SendResult>;
-    /** 解析提示词模板（与提示词栏共用同一套变量） */
-    resolveTemplateWith: (template: string, vars: TemplateVars) => Promise<string>;
-    /** 读取当前配置的提示词预设 */
-    getPrompts: () => PromptPreset[];
 }
 
 interface MenuNode {
@@ -106,45 +93,18 @@ const send = async (deps: MenuDeps, text: string, label: string): Promise<void> 
     }
 };
 
-/**
- * 把提示词预设展开成菜单项。
- * selection 用懒加载函数，点击时才读块内容，避免右击菜单就发起网络请求。
- */
-const buildPromptItems = (
-    deps: MenuDeps,
-    getVars: () => Promise<TemplateVars>,
-): MenuNode[] =>
-    deps.getPrompts()
-        .filter((preset) => preset.template?.trim())
-        .map((preset) => ({
-            label: `${preset.icon} ${preset.name || preset.id}`,
-            click: async () => {
-                const text = await deps.resolveTemplateWith(preset.template, await getVars());
-                await send(deps, text, preset.name || preset.id);
-            },
-        }));
-
-const buildBlockSubmenu = (deps: MenuDeps, ids: string[]): MenuNode[] => {
-    const items: MenuNode[] = [
-        {
-            label: ids.length > 1 ? `发送 ${ids.length} 个块的 Markdown` : '发送此块（Markdown）',
-            icon: 'iconFile',
-            click: async () => send(deps, await readBlockMarkdown(ids), '块内容'),
-        },
-        {
-            label: ids.length > 1 ? '发送块 ID 列表' : '发送块 ID',
-            icon: 'iconCopy',
-            click: () => send(deps, ids.join('\n'), '块 ID'),
-        },
-    ];
-
-    // 预设里的 {{selection}} 用块内容填充
-    items.push(...buildPromptItems(deps, async () => ({
-        selection: await readBlockMarkdown(ids),
-    })));
-
-    return items;
-};
+const buildBlockSubmenu = (deps: MenuDeps, ids: string[]): MenuNode[] => [
+    {
+        label: ids.length > 1 ? `发送 ${ids.length} 个块的 Markdown` : '发送此块（Markdown）',
+        icon: 'iconFile',
+        click: async () => send(deps, await readBlockMarkdown(ids), '块内容'),
+    },
+    {
+        label: ids.length > 1 ? '发送块 ID 列表' : '发送块 ID',
+        icon: 'iconCopy',
+        click: () => send(deps, ids.join('\n'), '块 ID'),
+    },
+];
 
 const buildDocSubmenu = (deps: MenuDeps, docId: string): MenuNode[] => [
     {
@@ -248,7 +208,6 @@ export const registerMenus = (plugin: FMiscPlugin, deps: MenuDeps): void => {
                     icon: 'iconFile',
                     click: () => send(deps, selection, '选中内容'),
                 },
-                ...buildPromptItems(deps, async () => ({ selection })),
             ],
         });
     };
