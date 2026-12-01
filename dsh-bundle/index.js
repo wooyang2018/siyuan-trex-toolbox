@@ -1,0 +1,79 @@
+/**
+ * Publishes this process's tokenized web URL so other local apps can open the
+ * DeepSeek Harness web GUI.
+ *
+ * Two obstacles make that non-trivial, and both are solved here:
+ *
+ * 1. **The port rotates.** The Desktop app binds a loopback listener on a
+ *    port chosen at startup (13872 one launch, 4246 the next). The authoritative
+ *    origin is `ctx.webServer.getOrigin()`, which throws until the listener has
+ *    bound — hence the short retry ladder below. Environment and a hardcoded
+ *    default are only fallbacks.
+ *
+ * 2. **Every request needs a signed cookie.** `@deepseek-ai/dsh-client-connection`
+ *    only issues that cookie in response to `GET /?token=<launchToken>`, and the
+ *    launch token is per-process and never written to disk. `authenticatedUrl()`
+ *    is the public service method that appends it, so no credential is read,
+ *    copied or stored here — just the same URL the CLI prints, which stops being
+ *    useful when this process exits.
+ */
+import { mkdir, writeFile } from 'node:fs/promises'
+import { homedir } from 'node:os'
+import { dirname, join } from 'node:path'
+
+/** The connection service must exist before this plugin can run. */
+export const inject = ['connection']
+
+const DEFAULT_BASE = 'http://127.0.0.1:13872'
+
+/** How soon and how often to retry while the listener binds. */
+const RETRY_DELAYS_MS = [0, 500, 2000, 6000, 15000]
+/** Slow refresh, so a re-created connection service is picked up. */
+const REFRESH_MS = 5 * 60 * 1000
+
+/**
+ * @param {object} ctx Cordis plugin context
+ * @param {{ baseUrl?: string, outputFile?: string }} [config]
+ */
+export function apply(ctx, config = {}) {
+  const home = process.env.DSH_HOME || join(homedir(), '.dsh')
+  const outputFile = config.outputFile || join(home, 'siyuan-web-url.json')
+
+  const readOrigin = () => {
+    if (config.baseUrl) return config.baseUrl
+    try {
+      const web = typeof ctx.get === 'function' ? ctx.get('webServer') : undefined
+      if (web && typeof web.getOrigin === 'function') {
+        const origin = web.getOrigin()
+        if (typeof origin === 'string' && /^https?:\/\//.test(origin)) return origin
+      }
+    } catch {
+      // 监听器还没绑定端口：交给下一次重试
+    }
+    return process.env.DSH_WEB_URL || DEFAULT_BASE
+  }
+
+  const publish = async () => {
+    try {
+      const base = readOrigin()
+      const url = ctx.connection.authenticatedUrl(base)
+      if (typeof url !== 'string' || !url.includes('token=')) return
+      await mkdir(dirname(outputFile), { recursive: true })
+      await writeFile(outputFile, JSON.stringify({
+        url,
+        base,
+        updatedAt: new Date().toISOString(),
+      }, null, 2), { mode: 0o600 })
+    } catch (error) {
+      ctx.logger?.warn?.(`siyuan-trex: could not publish web url: ${error}`)
+    }
+  }
+
+  const timers = RETRY_DELAYS_MS.map((delay) => setTimeout(() => { void publish() }, delay))
+  const refresh = setInterval(() => { void publish() }, REFRESH_MS)
+
+  ctx.effect(() => () => {
+    for (const timer of timers) clearTimeout(timer)
+    clearInterval(refresh)
+  })
+}

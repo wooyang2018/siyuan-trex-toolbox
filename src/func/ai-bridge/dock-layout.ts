@@ -13,6 +13,9 @@ export interface DockLayout {
     mediaContainer: HTMLDivElement;
     dropHint: HTMLDivElement;
     waitingEl: HTMLDivElement;
+    /** DSH 认证失败时的说明面板（只解释原因，不提供粘贴） */
+    authEl: HTMLDivElement;
+    authOpenBtn: HTMLButtonElement;
 }
 
 export function buildDockLayout(useWebview: boolean): DockLayout {
@@ -85,9 +88,35 @@ export function buildDockLayout(useWebview: boolean): DockLayout {
     waitingEl.innerHTML = infoIcon + `
         <div style="font-size:16px;font-weight:500;margin-bottom:8px;">请先启动 AI Agent Web</div>
         <div style="font-size:14px;opacity:0.7;margin-bottom:16px;">等待服务启动中...</div>
-        <div class="ai-url" style="font-size:12px;opacity:0.5;font-family:monospace;word-break:break-all;"></div>`;
+        <div class="ai-url" style="font-size:12px;opacity:0.5;font-family:monospace;word-break:break-all;"></div>
+        <div style="font-size:11px;opacity:0.45;margin-top:14px;line-height:1.7;max-width:340px;">
+            DeepSeek Harness 需要带 token 的地址：从 <code>dsh web</code> 的启动输出里
+            复制整条 URL（含 <code>?token=</code>）填到设置里。<br>
+            首次打开会换取 cookie，之后 30 天内用不带 token 的地址也能连上。
+        </div>`;
 
-    mediaContainer.append(waitingEl, dropHint);
+    // ── 认证面板（DSH 返回 401 时显示；只解释原因，不给粘贴口子）──
+    const authEl = document.createElement('div');
+    authEl.style.cssText = 'display:none;' + overlayBase + '11;';
+    authEl.innerHTML = infoIcon + `
+        <div style="font-size:15px;font-weight:500;margin-bottom:6px;">DeepSeek Harness 还没接上</div>
+        <div style="font-size:12px;opacity:0.7;line-height:1.7;margin-bottom:14px;max-width:340px;">
+            到「插件设置 → AI 助手侧边栏 → 接入 DeepSeek Harness」做一次接入，
+            之后侧栏会自动拿到地址，不需要任何手工填写。<br>
+            （接入需要先退出 DeepSeek Harness）
+        </div>`;
 
-    return { tabBar, promptBar, chipsContainer, toggleBtn, mediaContainer, dropHint, waitingEl };
+    const authOpenBtn = document.createElement('button');
+    authOpenBtn.className = 'b3-button b3-button--outline';
+    authOpenBtn.style.cssText = 'padding:4px 14px;height:28px;cursor:pointer;opacity:0.75;';
+    authOpenBtn.textContent = '先用浏览器打开';
+
+    authEl.appendChild(authOpenBtn);
+
+    mediaContainer.append(waitingEl, authEl, dropHint);
+
+    return {
+        tabBar, promptBar, chipsContainer, toggleBtn, mediaContainer, dropHint, waitingEl,
+        authEl, authOpenBtn,
+    };
 }

@@ -1,0 +1,33 @@
+# SiYuan <-> DeepSeek Harness bundle.
+#
+# Three rows:
+#   1. siyuan-mcp         - bridges the running SiYuan kernel's built-in MCP
+#                           server into DSH, giving every session the
+#                           mcp__siyuan__* tools.
+#   2. siyuan-trex-skills - a second filesystem skill provider whose bundled
+#                           root is this package's ./skills directory.
+#   3. siyuan-web-url     - publishes this process's tokenized web URL so the
+#                           SiYuan sidebar can sign itself in.
+#
+# The skill root is resolved from the installed package identity anchored at the
+# profile (Loader `baseUrl`), never as a path concatenated onto baseUrl.
+- insert:
+    - id: siyuan-mcp
+      name: '@deepseek-ai/dsh-mcp-client'
+      config:
+        serverName: siyuan
+        transport: streamable-http
+        url: http://127.0.0.1:6806/mcp
+        failOnStartupError: true
+    - id: siyuan-trex-skills
+      name: '@deepseek-ai/dsh-skill-filesystem'
+      config:
+        providerName: siyuan-trex
+        includeDefaultRoots: true
+        bundledSkillDir: !!js process.getBuiltinModule('node:path').join(process.getBuiltinModule('node:path').dirname(process.getBuiltinModule('node:module').createRequire(baseUrl).resolve('siyuan-trex-dsh-bundle/package.json')), 'skills')
+    # Writes this process's tokenized web URL to ~/.dsh/siyuan-web-url.json.
+    # The SiYuan sidebar webview keeps its own cookie jar, so it needs that URL
+    # once per launch token to sign itself in. See index.js for the reasoning,
+    # including why the port is read from the running listener instead of assumed.
+    - id: siyuan-web-url
+      name: 'siyuan-trex-dsh-bundle'

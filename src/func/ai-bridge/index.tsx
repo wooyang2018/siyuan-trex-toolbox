@@ -3,20 +3,27 @@
  * @description 在侧边栏嵌入 AI Agent 网页，支持多 URL 切换、拖拽块内容插入网页输入框、提示词预设
  */
 import type FMiscPlugin from "@/index";
-import { For, type JSX } from "solid-js";
-import { createStore } from "solid-js/store";
-import Form from "@/libs/components/Form";
-import { showMessage } from "siyuan";
 import { getBlockByID, getBlockKramdown } from "@/api";
 import { getActiveDoc } from "@frostime/siyuan-plugin-kits";
 
-import { DockController, type DockConfig, type DockDeps, type AIBridgeUrl, type PromptPreset } from './dock-controller';
+import { DockController, type DockConfig, type DockDeps, type AIBridgeUrl, type PromptPreset, type SendResult } from './dock-controller';
+import { registerMenus, unregisterMenus, type TemplateVars } from './menus';
+import { resolveEffectiveUrl, readDshWebUrl } from './dsh-token';
+import { AIBridgeSettingPanel } from './settings-panel';
 
 // ===== 常量 =====
 const DOCK_TYPE = '-ai-bridge-dock';
 const BLOCK_ID_TEXT_TYPE = 'text/siyuan-block-id';
 const BLOCK_ID_PATTERN = /\b\d{14}-[0-9a-z]{7}\b/i;
 const CONFIG_STORAGE_NAME = 'ai-bridge-config.json';
+
+/** DeepSeek Harness 桌面端 Web GUI 的默认地址 */
+const DSH_DEFAULT_URL = 'http://127.0.0.1:13872';
+
+/** 首次启用时的默认地址列表：DSH 桌面端默认端口，可直接在侧边栏用 */
+const DEFAULT_URLS: AIBridgeUrl[] = [
+    { name: 'DSH', url: DSH_DEFAULT_URL },
+];
 
 const DEFAULT_PROMPTS: PromptPreset[] = [
     { id: 'translate', icon: '🌐', name: '翻译',
@@ -36,14 +43,24 @@ export let enabled = false;
 export const category: SettingCategory = 'ai';
 export const declareSetting = {
     title: 'AI 助手侧边栏',
-    description: '在侧边栏嵌入 AI Agent 网页，支持多地址切换、拖拽块内容到 AI 输入框、提示词预设',
+    description: '在侧边栏嵌入 AI Agent 网页（默认 DeepSeek Harness），支持多地址切换、拖拽块内容到 AI 输入框、提示词预设，以及块/文档/选区右键直接发送',
     toggle: { defaultEnabled: false },
-    customPanel: () => <AIBridgeSettingPanel />,
+    customPanel: () => (
+        <AIBridgeSettingPanel
+            config={config}
+            defaultPrompts={DEFAULT_PROMPTS}
+            dshBaseUrl={() => readDshWebUrl()?.base || DSH_DEFAULT_URL}
+            saveConfig={saveConfig}
+            getAppPath={() => dshAppPath}
+            setAppPath={(value) => { dshAppPath = value; void saveConfig(); }}
+            bootstrapOptions={dshBootstrapOptions}
+        />
+    ),
 };
 
 // ===== 模块配置 =====
 const config: DockConfig = {
-    urls: [{ name: 'OpenCode', url: 'http://localhost:4096' }] as AIBridgeUrl[],
+    urls: DEFAULT_URLS.map(u => ({ ...u })),
     activeIndex: 0,
     prompts: [...DEFAULT_PROMPTS] as PromptPreset[],
     promptBarOpen: true,
@@ -107,40 +124,116 @@ const isElectronEnv = (): boolean => /electron/i.test(navigator.userAgent);
 // ===== 辅助：模板变量解析 =====
 /**
  * 解析提示词模板，替换以下变量：
- * - {{selection}} 当前选中文本
+ * - {{selection}} 当前选中文本（或调用方传入的内容）
  * - {{docId}}     当前文档 ID
  * - {{docTitle}}  当前文档标题
+ *
+ * 全部用函数式替换，避免内容里的 `$&`、`$1` 被当成替换模式。
  */
-const resolveTemplate = async (template: string): Promise<string> => {
+const resolveTemplateWith = async (template: string, vars: TemplateVars = {}): Promise<string> => {
     let result = template;
+    const docId = vars.docId ?? getActiveDoc() ?? '';
 
     if (result.includes('{{selection}}')) {
-        const sel = window.getSelection()?.toString() ?? '';
-        result = result.replace(/\{\{selection\}\}/g, sel);
+        const selection = vars.selection ?? window.getSelection()?.toString() ?? '';
+        result = result.replace(/\{\{selection\}\}/g, () => selection);
     }
 
-    if (result.includes('{{docId}}') || result.includes('{{docTitle}}')) {
-        const docId = getActiveDoc() ?? '';
-        result = result.replace(/\{\{docId\}\}/g, docId);
+    if (result.includes('{{docId}}')) {
+        result = result.replace(/\{\{docId\}\}/g, () => docId);
+    }
 
-        if (result.includes('{{docTitle}}')) {
-            let title = '';
-            if (docId) {
-                try {
-                    const doc = await getBlockByID(docId);
-                    title = doc?.content ?? '';
-                } catch { /* ignore */ }
-            }
-            result = result.replace(/\{\{docTitle\}\}/g, title);
+    if (result.includes('{{docTitle}}')) {
+        let title = vars.docTitle ?? '';
+        if (!title && docId) {
+            try {
+                const doc = await getBlockByID(docId);
+                title = doc?.content ?? '';
+            } catch { /* ignore */ }
         }
+        result = result.replace(/\{\{docTitle\}\}/g, () => title);
     }
 
     return result;
 };
 
+/** 提示词栏使用：变量取当前选中文本与当前文档 */
+const resolveTemplate = (template: string): Promise<string> => resolveTemplateWith(template);
+
 // ===== 模块状态 =====
 let plugin_: FMiscPlugin | null = null;
 let dockController: DockController | null = null;
+
+/** 用户手工指定的 DSH 可执行文件路径（探测失败时用），随配置持久化 */
+let dshAppPath = '';
+
+/** 插件自己的目录：<dataDir>/plugins/<name> */
+const pluginDirectory = (): string | null => {
+    try {
+        const base = (window as any)?.siyuan?.config?.system?.dataDir;
+        const name = plugin_?.name;
+        const path = (window as any)?.require?.('path');
+        if (!base || !name || !path) return null;
+        return path.join(base, 'plugins', name);
+    } catch {
+        return null;
+    }
+};
+
+/** 组装 bootstrap 需要的两处路径 */
+const dshBootstrapOptions = () => {
+    const dir = pluginDirectory();
+    const path = (window as any)?.require?.('path');
+    if (!dir || !path) return null;
+    return {
+        bundleSource: path.join(dir, 'dsh-bundle'),
+        helperPath: path.join(dir, 'dsh-install-helper.mjs'),
+        appExecutable: dshAppPath.trim() || undefined,
+    };
+};
+
+// ===== 菜单联动 =====
+/**
+ * 确保 AI 侧边栏已展开。
+ *
+ * SiYuan 只在 dock 首次显示时才调用 addDock 的 init，
+ * 所以没打开过侧边栏时 click 一下 dock 图标，等它把控制器建出来。
+ */
+const ensureDockOpen = async (): Promise<boolean> => {
+    if (dockController?.isMounted()) return true;
+
+    // SiYuan 把 dock 图标渲染成 .dock__item[data-type=<注册时的 type>]，
+    // 不同版本层级略有差异，按优先级逐个尝试。
+    const selectors = [
+        `.dock__item[data-type="${DOCK_TYPE}"]`,
+        `#dockRight [data-type="${DOCK_TYPE}"]`,
+        `[data-type="${DOCK_TYPE}"]`,
+    ];
+    let dockItem: HTMLElement | null = null;
+    for (const selector of selectors) {
+        dockItem = document.querySelector(selector) as HTMLElement | null;
+        if (dockItem) break;
+    }
+    if (!dockItem) return false;
+
+    dockItem.click();
+    for (let i = 0; i < 20; i++) {
+        await new Promise(resolve => setTimeout(resolve, 100));
+        if (dockController?.isMounted()) return true;
+    }
+    return false;
+};
+
+/** 菜单入口：把文本送进 AI 输入框，侧边栏不可用时降级复制 */
+const sendToAgent = async (text: string): Promise<SendResult> => {
+    if (!text.trim()) return 'clipboard';
+
+    if (!(await ensureDockOpen()) || !dockController) {
+        copyToClipboard(text);
+        return 'clipboard';
+    }
+    return dockController.sendText(text);
+};
 
 // ===== 配置持久化 =====
 const saveConfig = async () => {
@@ -150,135 +243,9 @@ const saveConfig = async () => {
         activeIndex: config.activeIndex,
         prompts: config.prompts,
         promptBarOpen: config.promptBarOpen,
+        dshAppPath,
     });
 };
-
-// ===== 设置面板 =====
-function AIBridgeSettingPanel(): JSX.Element {
-    // createStore 细粒度追踪：更新单个字段时 <For> 行不重建，焦点不会丢失
-    const [urls, setUrls] = createStore<AIBridgeUrl[]>([...config.urls]);
-
-    const syncUrlsAndSave = () => { config.urls = [...urls]; saveConfig(); };
-
-    const handleUrlChange = (i: number, field: keyof AIBridgeUrl, v: string) => {
-        setUrls(i, field, v); syncUrlsAndSave();
-    };
-    const handleUrlAdd = () => {
-        setUrls(urls.length, { name: '', url: 'http://localhost:' });
-        syncUrlsAndSave();
-    };
-    const handleUrlDelete = (i: number) => {
-        if (urls.length <= 1) { showMessage('至少保留一个地址', 2000, 'error'); return; }
-        setUrls(prev => prev.filter((_, idx) => idx !== i));
-        if (config.activeIndex >= urls.length) config.activeIndex = urls.length - 1;
-        syncUrlsAndSave();
-    };
-
-    // ── 提示词设置 ──
-    const [prompts, setPrompts] = createStore<PromptPreset[]>([...config.prompts]);
-
-    const syncPromptsAndSave = () => { config.prompts = [...prompts]; saveConfig(); };
-
-    const handlePromptChange = (i: number, field: keyof PromptPreset, v: string) => {
-        setPrompts(i, field, v); syncPromptsAndSave();
-    };
-    const handlePromptAdd = () => {
-        setPrompts(prompts.length, {
-            id: Date.now().toString(),
-            icon: '💬', name: '', template: ''
-        });
-        syncPromptsAndSave();
-    };
-    const handlePromptDelete = (i: number) => {
-        setPrompts(prev => prev.filter((_, idx) => idx !== i));
-        syncPromptsAndSave();
-    };
-    const handleResetPrompts = () => {
-        const defaults = DEFAULT_PROMPTS.map(p => ({ ...p }));
-        setPrompts(defaults);
-        config.prompts = [...defaults];
-        saveConfig();
-    };
-
-    return (
-        <div class="config__tab-container">
-            {/* ── URL 列表 ── */}
-            <Form.Wrap
-                title="AI 网页地址列表"
-                description="支持多个地址；有多个时 Dock 顶部显示标签栏切换（修改后需重新开关模块生效）"
-                direction="row"
-            >
-                <For each={urls}>
-                    {(entry, i) => (
-                        <div style={{ display: 'flex', gap: '8px', 'align-items': 'center' }}>
-                            <Form.Input type="textinput" key={`name-${i()}`}
-                                value={entry.name} placeholder="名称"
-                                style={{ width: '100px' }} fn_size={false}
-                                changed={(v) => handleUrlChange(i(), 'name', v)} />
-                            <Form.Input type="textinput" key={`url-${i()}`}
-                                value={entry.url} placeholder="http://localhost:4096"
-                                style={{ width: '230px' }} fn_size={false}
-                                changed={(v) => handleUrlChange(i(), 'url', v)} />
-                            <button class="b3-button b3-button--outline"
-                                style={{ padding: '2px 10px', height: '26px', 'flex-shrink': '0' }}
-                                onClick={() => handleUrlDelete(i())}>删除</button>
-                        </div>
-                    )}
-                </For>
-                <button class="b3-button b3-button--outline"
-                    style={{ 'margin-top': '2px', width: 'fit-content' }}
-                    onClick={handleUrlAdd}>+ 添加地址</button>
-            </Form.Wrap>
-
-            {/* ── 提示词预设 ── */}
-            <Form.Wrap
-                title="提示词预设"
-                description="点击侧边栏中的提示词芯片，模板内容会被解析后发送到 AI。支持变量：{{selection}} 当前选中文本、{{docTitle}} 文档标题、{{docId}} 文档 ID"
-                direction="row"
-            >
-                <For each={prompts}>
-                    {(entry, i) => (
-                        <div style={{
-                            display: 'flex', gap: '6px', 'align-items': 'flex-start',
-                            'margin-bottom': '8px', 'padding-bottom': '8px',
-                            'border-bottom': '1px dashed var(--b3-border-color)'
-                        }}>
-                            {/* 图标 */}
-                            <Form.Input type="textinput" key={`picon-${i()}`}
-                                value={entry.icon} placeholder="🔬"
-                                style={{ width: '48px', 'text-align': 'center' }} fn_size={false}
-                                changed={(v) => handlePromptChange(i(), 'icon', v)} />
-                            {/* 名称 */}
-                            <Form.Input type="textinput" key={`pname-${i()}`}
-                                value={entry.name} placeholder="提示词名称"
-                                style={{ width: '120px' }} fn_size={false}
-                                changed={(v) => handlePromptChange(i(), 'name', v)} />
-                            {/* 模板 */}
-                            <Form.Input type="textarea" key={`ptemplate-${i()}`}
-                                value={entry.template}
-                                placeholder="模板内容，支持 {{selection}} {{docTitle}} {{docId}}"
-                                style={{ flex: '1', 'min-height': '60px', 'font-size': '12px' }}
-                                changed={(v) => handlePromptChange(i(), 'template', v)} />
-                            {/* 删除 */}
-                            <button class="b3-button b3-button--outline"
-                                style={{ padding: '2px 8px', height: '26px', 'flex-shrink': '0' }}
-                                onClick={() => handlePromptDelete(i())}>删除</button>
-                        </div>
-                    )}
-                </For>
-                <div style={{ display: 'flex', gap: '8px', 'margin-top': '4px' }}>
-                    <button class="b3-button b3-button--outline"
-                        style={{ width: 'fit-content' }}
-                        onClick={handlePromptAdd}>+ 添加提示词</button>
-                    <button class="b3-button b3-button--outline"
-                        style={{ width: 'fit-content', opacity: '0.7' }}
-                        onClick={handleResetPrompts}>↺ 恢复默认</button>
-                </div>
-            </Form.Wrap>
-        </div>
-    );
-}
-
 
 
 // ===== Dock =====
@@ -293,6 +260,7 @@ function createDock(plugin: FMiscPlugin) {
         saveConfig,
         useWebview,
         fetchBlockContent,
+        resolveUrl: resolveEffectiveUrl,
     };
 
     plugin.addDock({
@@ -323,24 +291,36 @@ export function load(plugin: FMiscPlugin) {
     enabled = true;
     plugin_ = plugin;
 
+    const start = () => {
+        createDock(plugin);
+        registerMenus(plugin, {
+            sendText: sendToAgent,
+            resolveTemplateWith,
+            getPrompts: () => config.prompts,
+        });
+    };
+
     plugin.loadData(CONFIG_STORAGE_NAME).then((stored: any) => {
         if (stored) {
             if (Array.isArray(stored.urls)) config.urls = stored.urls;
             if (typeof stored.activeIndex === 'number') config.activeIndex = stored.activeIndex;
             if (Array.isArray(stored.prompts)) config.prompts = stored.prompts;
             if (typeof stored.promptBarOpen === 'boolean') config.promptBarOpen = stored.promptBarOpen;
+            if (typeof stored.dshAppPath === 'string') dshAppPath = stored.dshAppPath;
         }
         if (!Array.isArray(config.urls) || !config.urls.length)
-            config.urls = [{ name: 'OpenCode', url: 'http://localhost:4096' }];
+            config.urls = DEFAULT_URLS.map(u => ({ ...u }));
         if (config.activeIndex >= config.urls.length) config.activeIndex = 0;
         if (!Array.isArray(config.prompts)) config.prompts = [...DEFAULT_PROMPTS];
-        createDock(plugin);
-    }).catch(() => createDock(plugin));
+        start();
+    }).catch(() => start());
 }
 
-export function unload(_plugin?: FMiscPlugin) {
+export function unload(plugin?: FMiscPlugin) {
     if (!enabled) return;
     enabled = false;
+    const p = plugin || plugin_;
+    if (p) unregisterMenus(p);
     dockController?.dispose();
     dockController = null;
     plugin_ = null;

@@ -60,6 +60,34 @@ A feature-rich SiYuan Note plugin that integrates various practical tools to enh
 - 支持多种标注类型（提示、警告、信息等）
 - 增强文档的视觉层次
 
+### 🤖 AI 助手侧边栏 (AI Bridge)
+- 在右侧栏直接嵌入 AI Agent 网页，默认就是 DeepSeek Harness 桌面端（`http://127.0.0.1:13872`）
+- 支持配置多个地址，Dock 顶部标签栏一键切换
+- 拖拽任意块到侧边栏，自动把块的 Markdown 注入 AI 输入框（桌面端无需粘贴）
+- 提示词芯片：把 `{{selection}}`、`{{docId}}`、`{{docTitle}}` 代入模板后发送
+- 与思源菜单联动，右击即可把上下文交给 AI：
+  - **块标菜单** → `DSH`：发送块的 Markdown、块 ID，或套用提示词预设
+  - **文档标题 / 文档树菜单** → `DSH`：发送「文档 ID + 标题」或整篇 Markdown
+  - **编辑器右键** → `DSH`：发送选中内容，或套用提示词预设
+- 侧边栏没打开时会自动展开；浏览器端跨域无法注入时降级为复制到剪贴板
+- **接 DeepSeek Harness 全自动**：DSH 桌面端的 Web 端口每次启动都变（13872 / 4246 / 2653 …），`dsh-bundle` 里的 `siyuan-web-url` 行会把当前带 token 的地址写到 `~/.dsh/siyuan-web-url.json`，侧栏的 `DSH` 条目自动改用真实端口，无需任何手工填写；未接入时侧栏只提示去设置里接入
+
+**适用场景**：边看笔记边让 AI 润色、翻译、扩写、整理结构，不需要离开思源
+
+### 🧩 DeepSeek Harness 接入 (DSH Bundle)
+仓库自带 `dsh-bundle/`，一份 DSH 插件包把思源的三种能力同时装进 DeepSeek Harness：
+
+| 内容 | 作用 |
+|---|---|
+| `siyuan-mcp` 行 | 接入思源内核内置 MCP 服务，会话获得 `mcp__siyuan__*` 工具（笔记本、文档、块、属性、SQL、搜索、资源） |
+| `siyuan-trex-skills` 行 | 注册随包分发的 3 个思源技能，输入 `/` 即可加载 |
+
+技能全部来自上游 `siyuan-skills`（人工快照，见 [VENDOR.md](dsh-bundle/VENDOR.md)）：`siyuan-markup`、`siyuan-knowledge`、`siyuan-flashcard`。
+
+安装后在 DSH 的「插件」页添加本仓库的 `dsh-bundle` 目录即可，重启会话生效。
+全新机器上也可以反过来：装好本思源插件后，到「AI 助手侧边栏」设置里点「接入 DSH」，插件会自带 `dsh-bundle` 并调 DSH 自己的安装流程写入 profile（需先退出 DSH）。
+详见 [dsh-bundle/docs/DETAIL.md](dsh-bundle/docs/DETAIL.md)。
+
 ### 🔌 WebSocket 集成
 - 支持通过WebSocket与外部工具通信
 - 可扩展集成第三方服务
@@ -117,14 +145,24 @@ siyuan-trex-toolbox/
 │   │   ├── websocket/          # WebSocket
 │   │   ├── docfile-tools.ts    # 文档工具
 │   │   ├── keymap.ts           # 快捷键
+│   │   ├── ai-bridge/          # AI 助手侧边栏（Dock / 菜单联动 / 文本注入 / DSH 自动登录）
 │   │   └── pomodoro/           # 番茄钟（引擎/存储/浮层/统计）
 │   ├── libs/              # 共享组件库
 │   ├── settings/          # 设置界面
 │   ├── types/             # 类型定义
 │   ├── api/               # API封装
 │   └── index.ts           # 入口文件
+├── dsh-bundle/            # DeepSeek Harness 插件包（MCP 连接 + 思源技能 + Web 地址发布）
+│   ├── cordis.patch.yml        # 注入三行：siyuan-mcp / 技能提供者 / siyuan-web-url
+│   ├── index.js                # siyuan-web-url 行：把带 token 的地址写到 ~/.dsh/
+│   ├── skills/                 # siyuan-markup / siyuan-knowledge / siyuan-flashcard
+│   ├── VENDOR.md               # 技能快照的来源与人工同步步骤
+│   └── docs/DETAIL.md          # 插件详情页文案
 ├── public/                # 静态资源
 ├── scripts/               # 构建脚本
+│   ├── deploy.js               # build → 部署到已装插件目录 → 让思源重载
+│   ├── dsh-install-helper.mjs  # 在 DSH 运行时里执行 profile 安装
+│   └── tests/                  # 单元/端到端测试（node --experimental-strip-types）
 └── plugin.json            # 插件配置
 ```
 
@@ -150,4 +188,24 @@ pnpm run make-link
 
 # 构建并安装到思源
 pnpm run make-install
+
+# 构建 + 安装 + 让思源重载插件（一步到位）
+pnpm run deploy
 ```
+
+#### 同步 DSH 技能
+
+`dsh-bundle/skills/` 是 `my-trex-skills` 仓库中思源技能的快照，随插件一起分发。
+上游（`my-trex-skills` 的 `plugins/siyuan-skills/skills`）改动后，**发布前手工覆盖**；不接构建、不接 CI，也不提供脚本。
+不要在 `dsh-bundle/skills/` 里直接改技能，否则下次同步会被静默覆盖。同步后更新 [dsh-bundle/VENDOR.md](dsh-bundle/VENDOR.md) 里记录的 commit 与日期：
+
+```powershell
+$src = "<my-trex-skills>\plugins\siyuan-skills\skills"
+$dst = "dsh-bundle\skills"
+
+foreach ($s in @("siyuan-markup","siyuan-knowledge","siyuan-flashcard")) {
+  robocopy "$src\$s" "$dst\$s" /MIR /XD __pycache__ /XF *.pyc /NFL /NDL /NJH /NJS
+}
+```
+
+`robocopy` 退出码 0–7 均属成功，只有 8 以上才是失败，不要用 `$?` 判断。

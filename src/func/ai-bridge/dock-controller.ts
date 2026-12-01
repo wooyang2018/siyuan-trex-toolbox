@@ -9,11 +9,14 @@
 import { showMessage } from 'siyuan';
 
 import { buildDockLayout, type DockLayout } from './dock-layout';
-import { injectTextToWebview } from './inject-text';
+import { injectTextToWebview, injectTextToWebviewComposer } from './inject-text';
 
 // ===== 与 index.tsx 共享的接口（避免循环依赖） =====
 
 export interface AIBridgeUrl { name: string; url: string; }
+
+/** 把文本送进 AI 输入框的结果 */
+export type SendResult = 'injected' | 'clipboard';
 
 export interface PromptPreset {
     id: string;
@@ -45,6 +48,12 @@ export interface DockDeps {
     useWebview: boolean;
     /** 获取块的 Markdown 内容（清理 IAL 后），失败时降级返回块 ID */
     fetchBlockContent: (blockId: string) => Promise<string>;
+    /**
+     * 把配置条目解析成实际加载的地址。
+     * 用于在 DSH 侧拿到带 token 的 URL（且端口已轮换）时自动改用它，
+     * refresh 表示绕过缓存重读。
+     */
+    resolveUrl: (entry: AIBridgeUrl, refresh?: boolean) => string;
 }
 
 const BLOCK_ID_TEXT_TYPE = 'text/siyuan-block-id';
@@ -70,6 +79,12 @@ export class DockController {
 
     // ── 标签状态 ──
     private currentIdx: number;
+
+    // ── 认证状态 ──
+    /** 当前页面是否停在 DSH 的 401 认证页 */
+    private authGated = false;
+    /** 是否已为本次加载尝试过「用新 token 重连」，避免重连循环 */
+    private authRetryDone = false;
 
     // ── resize / 边缘拖动状态 ──
     private ro: ResizeObserver | null = null;
@@ -99,6 +114,7 @@ export class DockController {
         this.bindGlobalDrag();
         this.bindResize();
         this.bindEdgeDrag();
+        this.bindAuthPanel();
 
         this.renderTabs();
         this.renderPromptBar();
@@ -128,11 +144,41 @@ export class DockController {
         this.destroyMedia();
     }
 
+    // ===== 对外能力：菜单 / 快捷键把内容送进 AI 输入框 =====
+
+    /** dock 元素是否还在页面里（关闭侧边栏后为 false） */
+    isMounted(): boolean {
+        return this.dockEl.isConnected;
+    }
+
+    /**
+     * 把文本送进当前 AI 网页的输入框。
+     *
+     * 桌面端通过 webview 注入；浏览器端 iframe 跨域无法注入，
+     * 或页面还没加载完成时，降级为复制到剪贴板。
+     */
+    async sendText(text: string): Promise<SendResult> {
+        if (!text.trim()) return 'clipboard';
+
+        if (this.deps.useWebview && this.media && this.hasLoaded && !this.authGated) {
+            const result = await injectTextToWebviewComposer(this.media, text);
+            if (result === 'ok') return 'injected';
+        }
+
+        this.deps.copyToClipboard(text);
+        return 'clipboard';
+    }
+
     // ===== 工具 =====
 
     private getUrl(): string {
         const list = this.cfg.urls;
-        return list[Math.min(this.currentIdx, list.length - 1)]?.url ?? '';
+        const entry = list[Math.min(this.currentIdx, list.length - 1)] ?? { name: '', url: '' };
+        try {
+            return this.deps.resolveUrl(entry) || entry.url;
+        } catch {
+            return entry.url;
+        }
     }
 
     private clearTimer(key: 'loadTimeout' | 'resizeTimer'): void {
@@ -173,6 +219,8 @@ export class DockController {
         if (idx === this.currentIdx && this.media) return;
         this.stopRetry();
         this.hasLoaded = false;
+        this.authGated = false;
+        this.authRetryDone = false;
         this.clearTimer('loadTimeout');
         this.destroyMedia();
         this.currentIdx = idx;
@@ -282,12 +330,88 @@ export class DockController {
      * 'waiting'：URL 未配置 / 加载失败重试中（搭配 startRetry 自动恢复）
      * 'media'  ：加载成功，揭开等待层显示底层 webview/iframe
      */
-    private setOverlay(state: 'waiting' | 'media'): void {
-        const { waitingEl } = this.layout;
+    private setOverlay(state: 'waiting' | 'auth' | 'media'): void {
+        const { waitingEl, authEl } = this.layout;
         if (state === 'waiting') {
             waitingEl.querySelector<HTMLElement>('.ai-url')!.textContent = this.getUrl();
         }
         waitingEl.style.display = state === 'waiting' ? 'flex' : 'none';
+        authEl.style.display = state === 'auth' ? 'flex' : 'none';
+    }
+
+    /**
+     * 页面加载完成后判断是不是撞上了 DSH 的认证门槛。
+     *
+     * DSH 的 `GET /` 在未认证时返回 401，正文是一行纯文本
+     * `dsh web authentication required; ...`。webview 拿不到状态码，
+     * 所以直接读正文判断，命中就换成可操作面板，而不是让用户对着这行字发呆。
+     */
+    private async detectAuthGate(): Promise<boolean> {
+        if (!this.deps.useWebview || !this.media) return false;
+        try {
+            const text = await (this.media as any).executeJavaScript(
+                'document.body && document.body.innerText ? document.body.innerText.slice(0, 400) : ""'
+            );
+            return typeof text === 'string' && /authentication required/i.test(text);
+        } catch {
+            return false;
+        }
+    }
+
+    /** 加载完成后的收尾：先判认证，再决定露出 webview 还是可操作面板 */
+    private async settleLoaded(): Promise<void> {
+        const gated = await this.detectAuthGate();
+        // 探测期间 dock 可能已被销毁或切换标签
+        if (!this.media || !this.hasLoaded) return;
+        this.authGated = gated;
+
+        // 撞到认证时先重读一次落盘的 token 地址：DSH 可能在思源之后才启动，
+        // 或 token 已刷新。能用新地址就自动重连，不给用户留一个手动步骤。
+        if (gated && !this.authRetryDone) {
+            const idx = Math.min(this.currentIdx, this.cfg.urls.length - 1);
+            const entry = this.cfg.urls[idx] ?? { name: '', url: '' };
+            const before = this.getUrl();
+            const resolved = this.deps.resolveUrl(entry, true);
+            if (resolved && resolved !== before) {
+                this.authRetryDone = true;
+                this.rebuildMedia();
+                return;
+            }
+        }
+
+        this.setOverlay(gated ? 'auth' : 'media');
+    }
+
+    private bindAuthPanel(): void {
+        this.layout.authOpenBtn.addEventListener('click', () => this.openExternally());
+    }
+
+    /** 兜底：拿不到 token 时，直接用系统浏览器打开（那边通常已有凭据） */
+    private openExternally(): void {
+        const url = this.getUrl();
+        if (!url) return;
+        try {
+            const electron = (window as any)?.require?.('electron');
+            if (electron?.shell?.openExternal) {
+                electron.shell.openExternal(url);
+                return;
+            }
+            window.open(url, '_blank');
+        } catch {
+            this.deps.copyToClipboard(url);
+            showMessage('无法打开浏览器，地址已复制到剪贴板', 2500, 'info');
+        }
+    }
+
+    /** 重建当前标签的媒体元素（地址变更后重新连接） */
+    private rebuildMedia(): void {
+        this.stopRetry();
+        this.hasLoaded = false;
+        this.authGated = false;
+        this.clearTimer('loadTimeout');
+        this.destroyMedia();
+        this.renderTabs();
+        this.createMedia();
     }
 
     // ===== 拖拽 =====
@@ -466,6 +590,7 @@ export class DockController {
 
     private createMedia = (): void => {
         if (this.media) return;
+        this.authGated = false;
         const url = this.getUrl();
         // URL 为空（配置缺失）时，显示等待层但不创建媒体；
         // 用户在设置面板填好地址后切换标签 / 重新启用模块即可恢复
@@ -495,7 +620,9 @@ export class DockController {
             this.hasLoaded = true;
             this.clearTimer('loadTimeout');
             this.stopRetry();
-            this.setOverlay('media');
+            // 页面加载成功不等于可用：DSH 未认证时会返回 401 正文，
+            // 这里再探一次内容，命中就切到可操作面板
+            void this.settleLoaded();
         };
 
         const { mediaContainer } = this.layout;

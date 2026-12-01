@@ -156,6 +156,62 @@ export function copyDirectory(srcDir, dstDir) {
     log(`All files copied!`);
 }
 
+/**
+ * POST 一段 JSON 并解析响应
+ * @param {string} url
+ * @param {object} payload
+ * @returns {Promise<{status:number, json:any}>}
+ */
+export async function postJson(url, payload = {}) {
+    const body = JSON.stringify(payload);
+    return new Promise((resolve, reject) => {
+        const req = http.request(url, {
+            method: 'POST',
+            headers: { ...POST_HEADER, 'Content-Length': Buffer.byteLength(body) },
+        }, (res) => {
+            let text = '';
+            res.on('data', (chunk) => { text += chunk; });
+            res.on('end', () => {
+                let json = null;
+                try { json = JSON.parse(text || '{}'); } catch { /* 非 JSON 响应 */ }
+                resolve({ status: res.statusCode, json });
+            });
+        });
+        req.on('error', reject);
+        req.write(body);
+        req.end();
+    });
+}
+
+/**
+ * 请求思源重载 UI（等价于刷新页面，插件会随之重新加载）
+ *
+ * 内核端点 `POST /api/ui/reloadUI`，免认证，只要求思源在跑。
+ * @param {string} [apiBase] 内核地址，默认读 SIYUAN_API 或 127.0.0.1:6806
+ * @returns {Promise<boolean>} 是否已被内核受理
+ */
+export async function reloadSiYuanUI(apiBase) {
+    const base = apiBase || process.env.SIYUAN_API || 'http://127.0.0.1:6806';
+    const url = `${base.replace(/\/+$/, '')}/api/ui/reloadUI`;
+    try {
+        const res = await postJson(url, {});
+        if (res.status !== 200) {
+            error(`\tReload HTTP ${res.status}`);
+            return false;
+        }
+        if (res.json && res.json.code !== 0) {
+            error(`\tReload failed: ${res.json.msg ?? 'unknown'}`);
+            return false;
+        }
+        log(`>>> SiYuan UI reload requested: ${url}`);
+        return true;
+    } catch (e) {
+        error(`\tReload error: ${e}`);
+        error('\tIs SiYuan running?');
+        return false;
+    }
+}
+
 
 export function makeSymbolicLink(srcPath, targetPath) {
     if (!fs.existsSync(targetPath)) {

@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "思源笔记接入",
+    "description": "把正在运行的思源内核内置 MCP 服务和思源写作技能接入 DeepSeek Harness：会话可以直接读写笔记本、块、属性、SQL 与闪卡，并掌握思源专有标记。",
+    "detail": "docs/DETAIL.md"
+  }
+}

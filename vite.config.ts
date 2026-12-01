@@ -66,6 +66,16 @@ export default defineConfig({
                     src: "./icon.png",
                     dest: "./",
                 },
+                // 思源插件要能把 DSH 接入能力带给用户，因此自带这两样：
+                // dsh-bundle 是装进 DSH profile 的包，helper 负责在 DSH 运行时里执行安装
+                {
+                    src: "./dsh-bundle",
+                    dest: "./",
+                },
+                {
+                    src: "./scripts/dsh-install-helper.mjs",
+                    dest: "./",
+                },
             ],
         }),
         process.env.ANALYZE_BUNDLE === 'true' &&

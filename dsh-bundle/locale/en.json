@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "SiYuan for DeepSeek Harness",
+    "description": "Connects the running SiYuan kernel's built-in MCP server and the SiYuan authoring skills to DeepSeek Harness, so a DSH session can read and write notebooks, blocks, attributes, SQL and flashcards, and knows SiYuan's own markup.",
+    "detail": "docs/DETAIL.md"
+  }
+}
