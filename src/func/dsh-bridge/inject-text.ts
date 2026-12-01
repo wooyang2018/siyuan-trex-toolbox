@@ -35,7 +35,7 @@
  *      跨框架兼容，但对富文本模型可能无效。
  *   3. 直接拼接 value + 派发 input/change（仅 textarea / input）。
  *
- * 导出是为了让 `scripts/tests/test-ai-bridge-inject.ts` 能在仿 DOM 里直接执行
+ * 导出是为了让 `scripts/tests/test-dsh-bridge-inject.ts` 能在仿 DOM 里直接执行
  * 同一份实现；生产路径仍然通过 `.toString()` 序列化进 webview。
  */
 export function injectTextScript(text: string, x: number | null, y: number | null): boolean {

@@ -12,7 +12,7 @@ interface IConfigItem<T> extends Omit<ISettingItem, 'value'> {
  * @description 纯开关类模块统一放进 toggles，需要单独展开的复杂配置各占一个一级菜单。
  *              不要为了"分类好看"再拆细类，否则又会出现只有一项的空分类。
  */
-type SettingCategory = 'toggles' | 'pomodoro' | 'ai' | 'websocket';
+type SettingCategory = 'toggles' | 'pomodoro' | 'dsh' | 'websocket';
 
 /**
  * 模块统一设置声明

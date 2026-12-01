@@ -1,29 +1,23 @@
 /**
- * AI Bridge 模块
- * @description 在侧边栏嵌入 AI Agent 网页，支持多 URL 切换、拖拽块内容插入网页输入框、提示词预设
+ * DeepSeek Harness 侧边栏模块
+ *
+ * @description 在侧边栏嵌入 DeepSeek Harness 的 Web GUI，地址由 DSH 侧自动提供；
+ * 支持拖拽选中文本或块内容插入输入框、提示词预设，以及块/文档/选区右键直接发送。
  */
 import type FMiscPlugin from "@/index";
 import { getBlockByID, getBlockKramdown } from "@/api";
 import { getActiveDoc } from "@frostime/siyuan-plugin-kits";
 
-import { DockController, type DockConfig, type DockDeps, type AIBridgeUrl, type PromptPreset, type SendResult } from './dock-controller';
+import { DockController, type DockConfig, type DockDeps, type PromptPreset, type SendResult } from './dock-controller';
 import { registerMenus, unregisterMenus, type TemplateVars } from './menus';
-import { resolveEffectiveUrl, readDshWebUrl } from './dsh-token';
-import { AIBridgeSettingPanel } from './settings-panel';
+import { resolveDshEndpoint } from './dsh-token';
+import { DshBridgeSettingPanel } from './settings-panel';
 
 // ===== 常量 =====
-const DOCK_TYPE = '-ai-bridge-dock';
+const DOCK_TYPE = '-dsh-bridge-dock';
 const BLOCK_ID_TEXT_TYPE = 'text/siyuan-block-id';
 const BLOCK_ID_PATTERN = /\b\d{14}-[0-9a-z]{7}\b/i;
-const CONFIG_STORAGE_NAME = 'ai-bridge-config.json';
-
-/** DeepSeek Harness 桌面端 Web GUI 的默认地址 */
-const DSH_DEFAULT_URL = 'http://127.0.0.1:13872';
-
-/** 首次启用时的默认地址列表：DSH 桌面端默认端口，可直接在侧边栏用 */
-const DEFAULT_URLS: AIBridgeUrl[] = [
-    { name: 'DSH', url: DSH_DEFAULT_URL },
-];
+const CONFIG_STORAGE_NAME = 'dsh-bridge-config.json';
 
 const DEFAULT_PROMPTS: PromptPreset[] = [
     { id: 'translate', icon: '🌐', name: '翻译',
@@ -37,31 +31,29 @@ const DEFAULT_PROMPTS: PromptPreset[] = [
 ];
 
 // ===== 模块元数据 =====
-export const name = 'AIBridge';
+export const name = 'DshBridge';
 export let enabled = false;
 
-export const category: SettingCategory = 'ai';
+export const category: SettingCategory = 'dsh';
 export const declareSetting = {
-    title: 'AI 助手侧边栏',
-    description: '在侧边栏嵌入 AI Agent 网页（默认 DeepSeek Harness），支持多地址切换、拖拽块内容到 AI 输入框、提示词预设，以及块/文档/选区右键直接发送',
+    title: 'DeepSeek Harness 侧边栏',
+    description: '在侧边栏嵌入 DeepSeek Harness：拖拽选中文本或块内容进输入框、提示词预设、块/文档/选区右键直接发送',
     toggle: { defaultEnabled: false },
     customPanel: () => (
-        <AIBridgeSettingPanel
+        <DshBridgeSettingPanel
             config={config}
             defaultPrompts={DEFAULT_PROMPTS}
-            dshBaseUrl={() => readDshWebUrl()?.base || DSH_DEFAULT_URL}
             saveConfig={saveConfig}
             getAppPath={() => dshAppPath}
             setAppPath={(value) => { dshAppPath = value; void saveConfig(); }}
             bootstrapOptions={dshBootstrapOptions}
+            endpoint={() => resolveDshEndpoint()}
         />
     ),
 };
 
 // ===== 模块配置 =====
 const config: DockConfig = {
-    urls: DEFAULT_URLS.map(u => ({ ...u })),
-    activeIndex: 0,
     prompts: [...DEFAULT_PROMPTS] as PromptPreset[],
     promptBarOpen: true,
 };
@@ -239,8 +231,6 @@ const sendToAgent = async (text: string): Promise<SendResult> => {
 const saveConfig = async () => {
     if (!plugin_) return;
     await plugin_.saveData(CONFIG_STORAGE_NAME, {
-        urls: config.urls,
-        activeIndex: config.activeIndex,
         prompts: config.prompts,
         promptBarOpen: config.promptBarOpen,
         dshAppPath,
@@ -260,7 +250,7 @@ function createDock(plugin: FMiscPlugin) {
         saveConfig,
         useWebview,
         fetchBlockContent,
-        resolveUrl: resolveEffectiveUrl,
+        resolveUrl: resolveDshEndpoint,
     };
 
     plugin.addDock({
@@ -268,7 +258,7 @@ function createDock(plugin: FMiscPlugin) {
             position: 'RightTop',
             size: { width: 300, height: 0 },
             icon: 'iconAI',
-            title: 'AI Agent',
+            title: 'DeepSeek Harness',
             show: true,
         },
         data: null,
@@ -280,7 +270,7 @@ function createDock(plugin: FMiscPlugin) {
         destroy() {
             dockController?.dispose();
             dockController = null;
-            console.log('[AI Bridge] dock destroyed');
+            console.log('[DSH Bridge] dock destroyed');
         },
     });
 }
@@ -302,16 +292,13 @@ export function load(plugin: FMiscPlugin) {
 
     plugin.loadData(CONFIG_STORAGE_NAME).then((stored: any) => {
         if (stored) {
-            if (Array.isArray(stored.urls)) config.urls = stored.urls;
-            if (typeof stored.activeIndex === 'number') config.activeIndex = stored.activeIndex;
             if (Array.isArray(stored.prompts)) config.prompts = stored.prompts;
             if (typeof stored.promptBarOpen === 'boolean') config.promptBarOpen = stored.promptBarOpen;
             if (typeof stored.dshAppPath === 'string') dshAppPath = stored.dshAppPath;
         }
-        if (!Array.isArray(config.urls) || !config.urls.length)
-            config.urls = DEFAULT_URLS.map(u => ({ ...u }));
-        if (config.activeIndex >= config.urls.length) config.activeIndex = 0;
-        if (!Array.isArray(config.prompts)) config.prompts = [...DEFAULT_PROMPTS];
+        if (!Array.isArray(config.prompts) || !config.prompts.length) {
+            config.prompts = [...DEFAULT_PROMPTS];
+        }
         start();
     }).catch(() => start());
 }

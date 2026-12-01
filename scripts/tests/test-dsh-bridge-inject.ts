@@ -1,7 +1,7 @@
 /**
- * ai-bridge 输入框注入的验收测试
+ * dsh-bridge 输入框注入的验收测试
  *
- * 跑的是 src/func/ai-bridge/inject-text.ts 里那份真实实现（生产路径通过
+ * 跑的是 src/func/dsh-bridge/inject-text.ts 里那份真实实现（生产路径通过
  * `.toString()` 把它序列化进 webview），只是把宿主换成 scripts/tests/fake-dom.ts。
  *
  * 覆盖的风险点：
@@ -14,7 +14,7 @@
  */
 
 import { installDom, check, assert, summary } from './fake-dom.ts';
-import { injectTextScript } from '../../src/func/ai-bridge/inject-text.ts';
+import { injectTextScript } from '../../src/func/dsh-bridge/inject-text.ts';
 
 const TEXT = '被注入的内容';
 
@@ -179,4 +179,4 @@ function label(t: string) {
     check('返回 false（候选被排除）', ok, false);
 }
 
-summary('ai-bridge 注入');
+summary('dsh-bridge 注入');

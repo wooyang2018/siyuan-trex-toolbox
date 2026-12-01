@@ -7,7 +7,7 @@
  * - 文档菜单：文档 ID + 标题、文档全文
  * - 编辑器右键：选中文本，或套用提示词预设
  *
- * 所有发送都走 ai-bridge 的 DockController；侧边栏没打开时由调用方先尝试打开，
+ * 所有发送都走 dsh-bridge 的 DockController；侧边栏没打开时由调用方先尝试打开，
  * 仍不可用则降级为复制到剪贴板。
  */
 import { showMessage } from 'siyuan';

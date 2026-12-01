@@ -1,5 +1,5 @@
 /**
- * ai-bridge 注入逻辑的最小 DOM 替身
+ * dsh-bridge 注入逻辑的最小 DOM 替身
  *
  * 目的：`inject-text.ts` 里被 `.toString()` 序列化进 webview 的脚本，依赖的
  * 浏览器 API 很少但语义关键 —— 尤其是「编辑器调用 preventDefault 表示已接管

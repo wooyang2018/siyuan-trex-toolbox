@@ -17,7 +17,7 @@ import * as rn from './random-note';
 import * as tp from './typography';
 import * as cv from './convert-inline';
 import * as ii from './insert-index';
-import * as ab from './ai-bridge';
+import * as ab from './dsh-bridge';
 import * as an from './audit-note/module';
 import * as srs from './srs/module';
 import * as oe from './oembed';

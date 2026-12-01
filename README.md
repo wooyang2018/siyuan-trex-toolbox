@@ -60,17 +60,17 @@ A feature-rich SiYuan Note plugin that integrates various practical tools to enh
 - 支持多种标注类型（提示、警告、信息等）
 - 增强文档的视觉层次
 
-### 🤖 AI 助手侧边栏 (AI Bridge)
-- 在右侧栏直接嵌入 AI Agent 网页，默认就是 DeepSeek Harness 桌面端（`http://127.0.0.1:13872`）
-- 支持配置多个地址，Dock 顶部标签栏一键切换
-- 拖拽任意块到侧边栏，自动把块的 Markdown 注入 AI 输入框（桌面端无需粘贴）
+### 🤖 DeepSeek Harness 侧边栏 (DSH Bridge)
+- 在右侧栏直接嵌入 DeepSeek Harness 的 Web GUI；**只连 DSH**，不再支持其它 AI 网页
+- **地址全自动**：DSH 的 Web 端口每次启动都变（13872 / 4246 / 2653 …），`dsh-bundle` 里的 `siyuan-web-url` 行会把当前带 token 的地址写到 `~/.dsh/siyuan-web-url.json`，侧栏直接用它，不需要任何手工填写
+- **拿不到地址就明说**：DSH 没启动、未接入、或记录缺失时，侧栏显示指引面板而不是猜一个端口去连
+- **拖拽联动**：把选中的文字拖进侧栏只发这段文字；拖整块（块标、图片、表格）则发整块 Markdown
 - 提示词芯片：把 `{{selection}}`、`{{docId}}`、`{{docTitle}}` 代入模板后发送
-- 与思源菜单联动，右击即可把上下文交给 AI：
+- 与思源菜单联动，右击即可把上下文交给 DSH：
   - **块标菜单** → `DSH`：发送块的 Markdown、块 ID，或套用提示词预设
   - **文档标题 / 文档树菜单** → `DSH`：发送「文档 ID + 标题」或整篇 Markdown
   - **编辑器右键** → `DSH`：发送选中内容，或套用提示词预设
 - 侧边栏没打开时会自动展开；浏览器端跨域无法注入时降级为复制到剪贴板
-- **接 DeepSeek Harness 全自动**：DSH 桌面端的 Web 端口每次启动都变（13872 / 4246 / 2653 …），`dsh-bundle` 里的 `siyuan-web-url` 行会把当前带 token 的地址写到 `~/.dsh/siyuan-web-url.json`，侧栏的 `DSH` 条目自动改用真实端口，无需任何手工填写；未接入时侧栏只提示去设置里接入
 
 **适用场景**：边看笔记边让 AI 润色、翻译、扩写、整理结构，不需要离开思源
 
@@ -85,7 +85,7 @@ A feature-rich SiYuan Note plugin that integrates various practical tools to enh
 技能全部来自上游 `siyuan-skills`（人工快照，见 [VENDOR.md](dsh-bundle/VENDOR.md)）：`siyuan-markup`、`siyuan-knowledge`、`siyuan-flashcard`。
 
 安装后在 DSH 的「插件」页添加本仓库的 `dsh-bundle` 目录即可，重启会话生效。
-全新机器上也可以反过来：装好本思源插件后，到「AI 助手侧边栏」设置里点「接入 DSH」，插件会自带 `dsh-bundle` 并调 DSH 自己的安装流程写入 profile（需先退出 DSH）。
+全新机器上也可以反过来：装好本思源插件后，到「DeepSeek Harness 侧边栏」设置里点「接入 DSH」，插件会自带 `dsh-bundle` 并调 DSH 自己的安装流程写入 profile（需先退出 DSH）。
 详见 [dsh-bundle/docs/DETAIL.md](dsh-bundle/docs/DETAIL.md)。
 
 ### 🔌 WebSocket 集成
@@ -145,7 +145,7 @@ siyuan-trex-toolbox/
 │   │   ├── websocket/          # WebSocket
 │   │   ├── docfile-tools.ts    # 文档工具
 │   │   ├── keymap.ts           # 快捷键
-│   │   ├── ai-bridge/          # AI 助手侧边栏（Dock / 菜单联动 / 文本注入 / DSH 自动登录）
+│   │   ├── dsh-bridge/         # DSH 侧边栏（Dock / 菜单联动 / 拖拽 / 文本注入 / 自动地址）
 │   │   └── pomodoro/           # 番茄钟（引擎/存储/浮层/统计）
 │   ├── libs/              # 共享组件库
 │   ├── settings/          # 设置界面

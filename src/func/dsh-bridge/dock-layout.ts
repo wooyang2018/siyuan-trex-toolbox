@@ -6,15 +6,16 @@
  */
 
 export interface DockLayout {
-    tabBar: HTMLDivElement;
     promptBar: HTMLDivElement;
     chipsContainer: HTMLDivElement;
     toggleBtn: HTMLButtonElement;
     mediaContainer: HTMLDivElement;
     dropHint: HTMLDivElement;
     waitingEl: HTMLDivElement;
-    /** DSH 认证失败时的说明面板（只解释原因，不提供粘贴） */
+    /** 认证/无地址时的说明面板（文案由控制器按状态写入） */
     authEl: HTMLDivElement;
+    authTitleEl: HTMLDivElement;
+    authDetailEl: HTMLDivElement;
     authOpenBtn: HTMLButtonElement;
 }
 
@@ -34,12 +35,6 @@ export function buildDockLayout(useWebview: boolean): DockLayout {
         `<line x1="12" y1="8" x2="12" y2="12"/>` +
         `<line x1="12" y1="16" x2="12.01" y2="16"/>` +
         `</svg>`;
-
-    // ── 标签栏 ──
-    const tabBar = document.createElement('div');
-    tabBar.style.cssText = 'display:none;flex:none;flex-wrap:nowrap;overflow-x:auto;' +
-        'border-bottom:1px solid var(--b3-border-color);background:var(--b3-theme-surface);' +
-        'min-height:30px;scrollbar-width:none;';
 
     // ── 提示词栏 ──
     const promptBar = document.createElement('div');
@@ -95,16 +90,15 @@ export function buildDockLayout(useWebview: boolean): DockLayout {
             首次打开会换取 cookie，之后 30 天内用不带 token 的地址也能连上。
         </div>`;
 
-    // ── 认证面板（DSH 返回 401 时显示；只解释原因，不给粘贴口子）──
+    // ── 认证/无地址说明面板（文案由控制器按状态写入）──
     const authEl = document.createElement('div');
     authEl.style.cssText = 'display:none;' + overlayBase + '11;';
-    authEl.innerHTML = infoIcon + `
-        <div style="font-size:15px;font-weight:500;margin-bottom:6px;">DeepSeek Harness 还没接上</div>
-        <div style="font-size:12px;opacity:0.7;line-height:1.7;margin-bottom:14px;max-width:340px;">
-            到「插件设置 → AI 助手侧边栏 → 接入 DeepSeek Harness」做一次接入，
-            之后侧栏会自动拿到地址，不需要任何手工填写。<br>
-            （接入需要先退出 DeepSeek Harness）
-        </div>`;
+    authEl.innerHTML = infoIcon +
+        `<div class="auth-title" style="font-size:15px;font-weight:500;margin-bottom:6px;"></div>` +
+        `<div class="auth-detail" style="font-size:12px;opacity:0.7;line-height:1.7;margin-bottom:14px;max-width:340px;"></div>`;
+
+    const authTitleEl = authEl.querySelector<HTMLDivElement>('.auth-title')!;
+    const authDetailEl = authEl.querySelector<HTMLDivElement>('.auth-detail')!;
 
     const authOpenBtn = document.createElement('button');
     authOpenBtn.className = 'b3-button b3-button--outline';
@@ -116,7 +110,7 @@ export function buildDockLayout(useWebview: boolean): DockLayout {
     mediaContainer.append(waitingEl, authEl, dropHint);
 
     return {
-        tabBar, promptBar, chipsContainer, toggleBtn, mediaContainer, dropHint, waitingEl,
-        authEl, authOpenBtn,
+        promptBar, chipsContainer, toggleBtn, mediaContainer, dropHint, waitingEl,
+        authEl, authTitleEl, authDetailEl, authOpenBtn,
     };
 }

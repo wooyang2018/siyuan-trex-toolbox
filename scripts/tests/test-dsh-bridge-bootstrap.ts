@@ -18,7 +18,7 @@ import { join } from 'node:path';
 const realRequire = createRequire(import.meta.url);
 const { check, assert, summary } = await import('./fake-dom.ts');
 
-const bootstrap = await import('../../src/func/ai-bridge/dsh-bootstrap.ts');
+const bootstrap = await import('../../src/func/dsh-bridge/dsh-bootstrap.ts');
 const {
     planBundlesEdit,
     planBundlesRemoval,

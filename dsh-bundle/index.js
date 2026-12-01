@@ -24,7 +24,6 @@ import { dirname, join } from 'node:path'
 /** The connection service must exist before this plugin can run. */
 export const inject = ['connection']
 
-const DEFAULT_BASE = 'http://127.0.0.1:13872'
 
 /** How soon and how often to retry while the listener binds. */
 const RETRY_DELAYS_MS = [0, 500, 2000, 6000, 15000]
@@ -50,12 +49,16 @@ export function apply(ctx, config = {}) {
     } catch {
       // 监听器还没绑定端口：交给下一次重试
     }
-    return process.env.DSH_WEB_URL || DEFAULT_BASE
+    const advertised = process.env.DSH_WEB_URL
+    return typeof advertised === 'string' && advertised !== '' ? advertised : null
   }
 
   const publish = async () => {
     try {
       const base = readOrigin()
+      // 拿不到真实端口就不写：写一个猜的端口只会让侧栏连错地方。
+      // 思源侧会得到 missing 并给出指引，比伪装成「加载中」诚实。
+      if (base === null) return
       const url = ctx.connection.authenticatedUrl(base)
       if (typeof url !== 'string' || !url.includes('token=')) return
       await mkdir(dirname(outputFile), { recursive: true })

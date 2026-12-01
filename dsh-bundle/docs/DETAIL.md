@@ -36,7 +36,7 @@ Two facts shape the row that handles it:
 - **The port rotates.** The Desktop app binds a loopback listener on a port chosen at startup (13872 one launch, 4246 the next), so the row asks `ctx.webServer.getOrigin()` rather than assuming a port, and retries briefly while the listener binds.
 - **The token is per process.** `connection.authenticatedUrl()` appends the current launch token. No credential is read or stored; the file holds the same URL the CLI prints, and it stops working when the process exits.
 
-The file is written mode 0600 on activation and refreshed every five minutes. The SiYuan plugin reads it and uses it whenever its `DSH` entry carries no token, so there is no manual step and no place to paste a token.
+The file is written mode 0600 on activation and refreshed every five minutes. The SiYuan plugin reads it and loads the sidebar with it, so there is no manual step and no place to paste a token. If no origin is available the row writes nothing rather than guessing a port: the sidebar then reports that no address is known.
 
 ## Usage
 

@@ -1,16 +1,18 @@
 /**
- * AI 助手侧边栏的设置面板
+ * DeepSeek Harness 侧边栏的设置面板
  *
  * 从 `index.tsx` 拆出来，只通过 props 拿运行时依赖（配置对象、持久化函数、
- * DSH 接入所需的路径与探测），不反向 import 模块状态，避免与 `index.tsx`
- * 形成循环依赖。
+ * DSH 接入所需的路径与探测），不反向 import 模块状态，避免循环依赖。
+ *
+ * 没有「地址列表」：侧栏只连 DSH，地址由 DSH 侧自动落盘。
  */
 import { For, Show, createSignal, onMount, type JSX } from 'solid-js';
 import { createStore } from 'solid-js/store';
 import { showMessage } from 'siyuan';
 
 import Form from '@/libs/components/Form';
-import type { AIBridgeUrl, DockConfig, PromptPreset } from './dock-controller';
+import type { DockConfig, PromptPreset } from './dock-controller';
+import type { DshEndpoint } from './dsh-token';
 import {
     BUNDLE_PACKAGE,
     detectState,
@@ -22,13 +24,13 @@ import {
 export interface SettingsPanelProps {
     config: DockConfig;
     defaultPrompts: PromptPreset[];
-    /** 当前可用的 DSH 根地址：优先取 DSH 侧落盘的端口，退回默认值 */
-    dshBaseUrl: () => string;
     saveConfig: () => void | Promise<void>;
     getAppPath: () => string;
     setAppPath: (value: string) => void;
     /** 组装 bootstrap 参数；拿不到时返回 null（非桌面端或定位失败） */
     bootstrapOptions: () => BootstrapOptions | null;
+    /** 当前 DSH 地址状态，只读展示 */
+    endpoint: () => DshEndpoint;
 }
 
 // =====================================================================
@@ -39,18 +41,31 @@ interface BootstrapSectionProps {
     getAppPath: () => string;
     setAppPath: (value: string) => void;
     options: () => BootstrapOptions | null;
+    endpoint: () => DshEndpoint;
 }
 
 /**
  * 让全新 DSH profile 一次接上：复制包 → 调 DSH 自己的安装流程 → 注册 bundle。
  *
  * 三步都要求 DSH 已退出，所以先给确认态，把要做的事列清楚再执行。
- * 这里不提供任何「粘贴 token」的入口：地址由 DSH 侧自动落盘。
+ * 地址由 DSH 侧自动落盘，这里只做只读展示。
  */
 function DshBootstrapSection(props: BootstrapSectionProps): JSX.Element {
     const [status, setStatus] = createSignal('检测中…');
     const [confirming, setConfirming] = createSignal<null | 'install' | 'uninstall'>(null);
     const [appPath, setAppPath] = createSignal(props.getAppPath());
+
+    const describeEndpoint = (): string => {
+        const endpoint = props.endpoint();
+        if (endpoint.kind === 'ready') {
+            let host = endpoint.url;
+            try { host = new URL(endpoint.url).host; } catch { /* 保底显示原串 */ }
+            return `当前地址：${host}（${endpoint.writtenAt || '写入时间未知'}）`;
+        }
+        return endpoint.reason === 'bad-record'
+            ? '当前地址：记录文件格式不对'
+            : '当前地址：还没有拿到';
+    };
 
     const refresh = () => {
         const options = props.options();
@@ -98,7 +113,7 @@ function DshBootstrapSection(props: BootstrapSectionProps): JSX.Element {
             direction="row"
         >
             <div style={{ display: 'flex', gap: '8px', 'align-items': 'center', 'flex-wrap': 'wrap' }}>
-                <span style={{ 'font-size': '12px', opacity: '0.8' }}>{status()}</span>
+                <span style={{ 'font-size': '12px', opacity: '0.8' }}>{status()} · {describeEndpoint()}</span>
                 <button class="b3-button b3-button--outline"
                     style={{ width: 'fit-content', padding: '2px 10px', height: '26px' }}
                     onClick={() => setConfirming('install')}>接入 DSH</button>
@@ -150,36 +165,8 @@ function DshBootstrapSection(props: BootstrapSectionProps): JSX.Element {
 // 主面板
 // =====================================================================
 
-export function AIBridgeSettingPanel(props: SettingsPanelProps): JSX.Element {
+export function DshBridgeSettingPanel(props: SettingsPanelProps): JSX.Element {
     const config = props.config;
-
-    // createStore 细粒度追踪：更新单个字段时 <For> 行不重建，焦点不会丢失
-    const [urls, setUrls] = createStore<AIBridgeUrl[]>([...config.urls]);
-
-    const syncUrlsAndSave = () => { config.urls = [...urls]; props.saveConfig(); };
-
-    const handleUrlChange = (i: number, field: keyof AIBridgeUrl, v: string) => {
-        setUrls(i, field, v); syncUrlsAndSave();
-    };
-    const handleUrlAdd = () => {
-        setUrls(urls.length, { name: '', url: 'http://localhost:' });
-        syncUrlsAndSave();
-    };
-    const handleUrlAddDsh = () => {
-        // 端口每次启动会变；落盘的真实地址优先
-        if (urls.some(u => u.name === 'DSH')) {
-            showMessage('地址列表中已有 DSH', 2000, 'info');
-            return;
-        }
-        setUrls(urls.length, { name: 'DSH', url: props.dshBaseUrl() });
-        syncUrlsAndSave();
-    };
-    const handleUrlDelete = (i: number) => {
-        if (urls.length <= 1) { showMessage('至少保留一个地址', 2000, 'error'); return; }
-        setUrls(prev => prev.filter((_, idx) => idx !== i));
-        if (config.activeIndex >= urls.length) config.activeIndex = urls.length - 1;
-        syncUrlsAndSave();
-    };
 
     // ── 提示词设置 ──
     const [prompts, setPrompts] = createStore<PromptPreset[]>([...config.prompts]);
@@ -209,39 +196,6 @@ export function AIBridgeSettingPanel(props: SettingsPanelProps): JSX.Element {
 
     return (
         <div class="config__tab-container">
-            {/* ── URL 列表 ── */}
-            <Form.Wrap
-                title="AI 网页地址列表"
-                description={`支持多个地址；有多个时 Dock 顶部显示标签栏切换（修改后需重新开关模块生效）。DSH 的实际端口由 DSH 侧自动提供，这里填主页根即可，例如 ${props.dshBaseUrl()}`}
-                direction="row"
-            >
-                <For each={urls}>
-                    {(entry, i) => (
-                        <div style={{ display: 'flex', gap: '8px', 'align-items': 'center' }}>
-                            <Form.Input type="textinput" key={`name-${i()}`}
-                                value={entry.name} placeholder="名称"
-                                style={{ width: '100px' }} fn_size={false}
-                                changed={(v) => handleUrlChange(i(), 'name', v)} />
-                            <Form.Input type="textinput" key={`url-${i()}`}
-                                value={entry.url} placeholder="http://localhost:4096"
-                                style={{ width: '230px' }} fn_size={false}
-                                changed={(v) => handleUrlChange(i(), 'url', v)} />
-                            <button class="b3-button b3-button--outline"
-                                style={{ padding: '2px 10px', height: '26px', 'flex-shrink': '0' }}
-                                onClick={() => handleUrlDelete(i())}>删除</button>
-                        </div>
-                    )}
-                </For>
-                <div style={{ display: 'flex', gap: '8px', 'margin-top': '2px' }}>
-                    <button class="b3-button b3-button--outline"
-                        style={{ width: 'fit-content' }}
-                        onClick={handleUrlAdd}>+ 添加地址</button>
-                    <button class="b3-button b3-button--outline"
-                        style={{ width: 'fit-content', opacity: '0.85' }}
-                        onClick={handleUrlAddDsh}>+ 添加 DSH</button>
-                </div>
-            </Form.Wrap>
-
             {/* ── 提示词预设 ── */}
             <Form.Wrap
                 title="提示词预设"
@@ -292,7 +246,8 @@ export function AIBridgeSettingPanel(props: SettingsPanelProps): JSX.Element {
             <DshBootstrapSection
                 getAppPath={props.getAppPath}
                 setAppPath={props.setAppPath}
-                options={props.bootstrapOptions} />
+                options={props.bootstrapOptions}
+                endpoint={props.endpoint} />
         </div>
     );
 }

@@ -10,10 +10,10 @@ import { showMessage } from 'siyuan';
 
 import { buildDockLayout, type DockLayout } from './dock-layout';
 import { injectTextToWebview, injectTextToWebviewComposer } from './inject-text';
+import type { DshEndpoint } from './dsh-token';
+import { captureSelectedText } from './drag-payload';
 
 // ===== 与 index.tsx 共享的接口（避免循环依赖） =====
-
-export interface AIBridgeUrl { name: string; url: string; }
 
 /** 把文本送进 AI 输入框的结果 */
 export type SendResult = 'injected' | 'clipboard';
@@ -26,8 +26,6 @@ export interface PromptPreset {
 }
 
 export interface DockConfig {
-    urls: AIBridgeUrl[];
-    activeIndex: number;
     prompts: PromptPreset[];
     promptBarOpen: boolean;
 }
@@ -42,18 +40,18 @@ export interface DockDeps {
     blockIdFromElement: (target: EventTarget | null) => string | null;
     /** 从 DataTransfer 提取思源块 ID */
     blockIdFromTransfer: (dt: DataTransfer | null) => string | null;
-    /** 配置变更后持久化（用于 promptBarOpen / activeIndex 等 dock 内部修改） */
+    /** 配置变更后持久化（用于 promptBarOpen 等 dock 内部修改） */
     saveConfig: () => void;
     /** 是否使用 webview（Electron 桌面端）；否则使用 iframe */
     useWebview: boolean;
     /** 获取块的 Markdown 内容（清理 IAL 后），失败时降级返回块 ID */
     fetchBlockContent: (blockId: string) => Promise<string>;
     /**
-     * 把配置条目解析成实际加载的地址。
-     * 用于在 DSH 侧拿到带 token 的 URL（且端口已轮换）时自动改用它，
-     * refresh 表示绕过缓存重读。
+     * 解析当前可用的 DSH 地址。
+     * 没有可用的地址就返回 missing——不猜端口、不编 token。
+     * refresh 表示绕过缓存重读记录文件。
      */
-    resolveUrl: (entry: AIBridgeUrl, refresh?: boolean) => string;
+    resolveUrl: (refresh?: boolean) => DshEndpoint;
 }
 
 const BLOCK_ID_TEXT_TYPE = 'text/siyuan-block-id';
@@ -72,19 +70,22 @@ export class DockController {
     private retryTimer: ReturnType<typeof setInterval> | null = null;
     private hasLoaded = false;
     private retrying = false;
+    /** 当前实际加载的地址（用于等待层显示与重试比对） */
+    private currentTarget = '';
 
     // ── 拖拽状态 ──
     private dragDepth = 0;
     private activeDragId: string | null = null;
-
-    // ── 标签状态 ──
-    private currentIdx: number;
+    /** 本次拖动携带的选中文本；为空表示发整块 Markdown */
+    private activeDragText = '';
 
     // ── 认证状态 ──
     /** 当前页面是否停在 DSH 的 401 认证页 */
     private authGated = false;
     /** 是否已为本次加载尝试过「用新 token 重连」，避免重连循环 */
     private authRetryDone = false;
+    /** 没有地址时的重试定时器（记录一出现就建媒体） */
+    private endpointTimer: ReturnType<typeof setInterval> | null = null;
 
     // ── resize / 边缘拖动状态 ──
     private ro: ResizeObserver | null = null;
@@ -95,7 +96,6 @@ export class DockController {
         this.dockEl = dockEl;
         this.cfg = cfg;
         this.deps = deps;
-        this.currentIdx = Math.min(cfg.activeIndex, cfg.urls.length - 1);
     }
 
     /** 入口：构建布局、绑定事件、启动加载 */
@@ -106,8 +106,8 @@ export class DockController {
             'border:1px solid var(--b3-border-color);border-radius:4px;';
 
         this.layout = buildDockLayout(this.deps.useWebview);
-        const { tabBar, promptBar, mediaContainer } = this.layout;
-        this.dockEl.append(tabBar, promptBar, mediaContainer);
+        const { promptBar, mediaContainer } = this.layout;
+        this.dockEl.append(promptBar, mediaContainer);
 
         this.bindPromptToggle();
         this.bindDropHint();
@@ -116,7 +116,6 @@ export class DockController {
         this.bindEdgeDrag();
         this.bindAuthPanel();
 
-        this.renderTabs();
         this.renderPromptBar();
         this.updateDropHint();
         this.createMedia();
@@ -125,6 +124,7 @@ export class DockController {
     /** 销毁：清理所有监听器、定时器、媒体元素 */
     dispose(): void {
         this.stopRetry();
+        this.stopEndpointWatch();
         this.clearTimer('loadTimeout');
         this.clearTimer('resizeTimer');
         this.ro?.disconnect();
@@ -171,13 +171,17 @@ export class DockController {
 
     // ===== 工具 =====
 
-    private getUrl(): string {
-        const list = this.cfg.urls;
-        const entry = list[Math.min(this.currentIdx, list.length - 1)] ?? { name: '', url: '' };
+    /**
+     * 当前可用的 DSH 地址。
+     *
+     * 没有可用的地址就返回 missing —— 不猜端口、不编 token。
+     * 猜错的代价是把「失败」伪装成「加载中」，用户会更难判断。
+     */
+    private getEndpoint(refresh = false): DshEndpoint {
         try {
-            return this.deps.resolveUrl(entry) || entry.url;
+            return this.deps.resolveUrl(refresh);
         } catch {
-            return entry.url;
+            return { kind: 'missing', reason: 'bad-record' };
         }
     }
 
@@ -187,46 +191,6 @@ export class DockController {
             clearTimeout(t);
             this[key] = null;
         }
-    }
-
-    // ===== 标签栏 =====
-
-    private renderTabs = (): void => {
-        const { tabBar } = this.layout;
-        tabBar.innerHTML = '';
-        if (this.cfg.urls.length <= 1) {
-            tabBar.style.display = 'none';
-            return;
-        }
-        tabBar.style.display = 'flex';
-        this.cfg.urls.forEach((e, idx) => {
-            const btn = document.createElement('button');
-            const active = idx === this.currentIdx;
-            btn.style.cssText =
-                'flex:none;padding:4px 14px;border:none;border-bottom:2px solid transparent;' +
-                'background:transparent;cursor:pointer;font-size:12px;white-space:nowrap;' +
-                'color:var(--b3-theme-on-surface);' +
-                (active ? 'border-bottom-color:var(--b3-theme-primary);color:var(--b3-theme-primary);font-weight:500;'
-                        : 'opacity:0.6;');
-            btn.textContent = e.name || e.url;
-            btn.title = e.url;
-            btn.addEventListener('click', () => this.switchTo(idx));
-            tabBar.appendChild(btn);
-        });
-    };
-
-    private switchTo(idx: number): void {
-        if (idx === this.currentIdx && this.media) return;
-        this.stopRetry();
-        this.hasLoaded = false;
-        this.authGated = false;
-        this.authRetryDone = false;
-        this.clearTimer('loadTimeout');
-        this.destroyMedia();
-        this.currentIdx = idx;
-        this.cfg.activeIndex = idx;
-        this.renderTabs();
-        this.createMedia();
     }
 
     // ===== 提示词栏 =====
@@ -324,19 +288,36 @@ export class DockController {
     // ===== 状态显示（等待 / 媒体）=====
 
     /**
-     * 等待层用 position:absolute + z-index:10 覆盖在 media 上方；
-     * 不对 media 做 display 切换，避免破坏 webview/iframe 的尺寸计算。
+     * 覆盖层状态。
      *
-     * 'waiting'：URL 未配置 / 加载失败重试中（搭配 startRetry 自动恢复）
-     * 'media'  ：加载成功，揭开等待层显示底层 webview/iframe
+     * - `waiting`：有地址但加载失败，正在重试（搭配 startRetry 自动恢复）
+     * - `auth`   ：有地址，但页面回的是 DSH 的 401 认证页
+     * - `missing`：**连地址都没有**（DSH 未启动 / 未加载 siyuan-web-url 行 / 未接入）
+     * - `media`  ：加载成功且可用
      */
-    private setOverlay(state: 'waiting' | 'auth' | 'media'): void {
-        const { waitingEl, authEl } = this.layout;
+    private setOverlay(state: 'waiting' | 'auth' | 'missing' | 'media'): void {
+        const { waitingEl, authEl, authTitleEl, authDetailEl, authOpenBtn } = this.layout;
+
         if (state === 'waiting') {
-            waitingEl.querySelector<HTMLElement>('.ai-url')!.textContent = this.getUrl();
+            waitingEl.querySelector<HTMLElement>('.ai-url')!.textContent = this.currentTarget;
         }
         waitingEl.style.display = state === 'waiting' ? 'flex' : 'none';
-        authEl.style.display = state === 'auth' ? 'flex' : 'none';
+        authEl.style.display = state === 'auth' || state === 'missing' ? 'flex' : 'none';
+
+        if (state === 'auth') {
+            authTitleEl.textContent = 'DeepSeek Harness 还没接上';
+            authDetailEl.innerHTML =
+                '到「插件设置 → DeepSeek Harness 侧边栏 → 接入 DeepSeek Harness」做一次接入，' +
+                '之后侧栏会自动拿到地址。<br>（接入需要先退出 DeepSeek Harness）';
+            authOpenBtn.style.display = '';
+        } else if (state === 'missing') {
+            authTitleEl.textContent = '还没有拿到 DeepSeek Harness 的地址';
+            authDetailEl.innerHTML =
+                '先确认 DeepSeek Harness 已启动、并且加载了 <code>siyuan-web-url</code> 行；<br>' +
+                '若尚未接入，到「插件设置 → DeepSeek Harness 侧边栏 → 接入 DeepSeek Harness」完成一次接入。';
+            // 没有地址时「用浏览器打开」无意义
+            authOpenBtn.style.display = 'none';
+        }
     }
 
     /**
@@ -344,7 +325,7 @@ export class DockController {
      *
      * DSH 的 `GET /` 在未认证时返回 401，正文是一行纯文本
      * `dsh web authentication required; ...`。webview 拿不到状态码，
-     * 所以直接读正文判断，命中就换成可操作面板，而不是让用户对着这行字发呆。
+     * 所以直接读正文判断，命中就换成可操作面板。
      */
     private async detectAuthGate(): Promise<boolean> {
         if (!this.deps.useWebview || !this.media) return false;
@@ -358,21 +339,18 @@ export class DockController {
         }
     }
 
-    /** 加载完成后的收尾：先判认证，再决定露出 webview 还是可操作面板 */
+    /** 加载完成后的收尾：先判认证，再决定露出 webview 还是说明面板 */
     private async settleLoaded(): Promise<void> {
         const gated = await this.detectAuthGate();
-        // 探测期间 dock 可能已被销毁或切换标签
+        // 探测期间 dock 可能已被销毁或重建
         if (!this.media || !this.hasLoaded) return;
         this.authGated = gated;
 
-        // 撞到认证时先重读一次落盘的 token 地址：DSH 可能在思源之后才启动，
-        // 或 token 已刷新。能用新地址就自动重连，不给用户留一个手动步骤。
+        // 撞到认证时重读一次记录：DSH 可能是刚重启、记录刚刷新。
+        // 拿到不同地址就自动重连一次，不给用户留手动步骤。
         if (gated && !this.authRetryDone) {
-            const idx = Math.min(this.currentIdx, this.cfg.urls.length - 1);
-            const entry = this.cfg.urls[idx] ?? { name: '', url: '' };
-            const before = this.getUrl();
-            const resolved = this.deps.resolveUrl(entry, true);
-            if (resolved && resolved !== before) {
+            const endpoint = this.getEndpoint(true);
+            if (endpoint.kind === 'ready' && endpoint.url !== this.currentTarget) {
                 this.authRetryDone = true;
                 this.rebuildMedia();
                 return;
@@ -386,10 +364,11 @@ export class DockController {
         this.layout.authOpenBtn.addEventListener('click', () => this.openExternally());
     }
 
-    /** 兜底：拿不到 token 时，直接用系统浏览器打开（那边通常已有凭据） */
+    /** 用系统浏览器打开（那边可能已有有效 cookie） */
     private openExternally(): void {
-        const url = this.getUrl();
-        if (!url) return;
+        const endpoint = this.getEndpoint();
+        if (endpoint.kind !== 'ready') return;
+        const url = endpoint.url;
         try {
             const electron = (window as any)?.require?.('electron');
             if (electron?.shell?.openExternal) {
@@ -403,14 +382,13 @@ export class DockController {
         }
     }
 
-    /** 重建当前标签的媒体元素（地址变更后重新连接） */
+    /** 重建媒体元素（地址变更后重新连接） */
     private rebuildMedia(): void {
         this.stopRetry();
         this.hasLoaded = false;
         this.authGated = false;
         this.clearTimer('loadTimeout');
         this.destroyMedia();
-        this.renderTabs();
         this.createMedia();
     }
 
@@ -422,13 +400,13 @@ export class DockController {
         if (this.deps.useWebview) {
             dropHint.innerHTML =
                 `<span style="font-size:22px;">📝</span>
-                 <span>松开鼠标，将块内容插入光标处</span>
-                 <span style="font-size:11px;opacity:0.7;">（自动获取块的 Markdown 内容，无需粘贴）</span>`;
+                 <span>松开鼠标，把选中文本或块内容插入光标处</span>
+                 <span style="font-size:11px;opacity:0.7;">（拖选区只发选区，拖块发整块 Markdown）</span>`;
         } else {
             dropHint.innerHTML =
                 `<span style="font-size:22px;">📋</span>
-                 <span>松开鼠标，块内容将复制到剪贴板</span>
-                 <span style="font-size:11px;opacity:0.7;">在 AI 输入框中 Ctrl+V 粘贴即可</span>`;
+                 <span>松开鼠标，把选中文本或块内容复制到剪贴板</span>
+                 <span style="font-size:11px;opacity:0.7;">在 DSH 输入框中 Ctrl+V 粘贴即可</span>`;
         }
     };
 
@@ -460,30 +438,34 @@ export class DockController {
             e.preventDefault();
             e.stopPropagation();
             const blockId = this.activeDragId;
+            const draggedText = this.activeDragText;
             this.hideDrop();
             this.activeDragId = null;
+            this.activeDragText = '';
             if (!blockId) return;
 
-            // 获取块的 Markdown 内容
-            showMessage('正在获取块内容...', 1500, 'info');
-            let textToInsert = blockId;
-            try {
-                textToInsert = await this.deps.fetchBlockContent(blockId);
-            } catch {
-                textToInsert = blockId; // 降级为块 ID
+            // 拖的是选区就发选区；否则取整块的 Markdown
+            let textToInsert = draggedText;
+            if (!textToInsert) {
+                showMessage('正在获取块内容...', 1500, 'info');
+                try {
+                    textToInsert = await this.deps.fetchBlockContent(blockId);
+                } catch {
+                    textToInsert = blockId; // 降级为块 ID
+                }
             }
 
             if (this.deps.useWebview && this.media) {
                 const result = await injectTextToWebview(this.media, textToInsert, e.clientX, e.clientY);
                 if (result === 'ok') {
-                    showMessage('块内容已插入', 1500, 'info');
+                    showMessage(draggedText ? '已插入选中文本' : '块内容已插入', 1500, 'info');
                 } else {
                     this.deps.copyToClipboard(textToInsert);
                     showMessage('未找到输入框，已复制到剪贴板', 3000, 'info');
                 }
             } else {
                 this.deps.copyToClipboard(textToInsert);
-                showMessage('已复制到剪贴板，在 AI 输入框粘贴即可', 3000, 'info');
+                showMessage('已复制到剪贴板，在 DSH 输入框粘贴即可', 3000, 'info');
             }
         });
     }
@@ -492,9 +474,12 @@ export class DockController {
         const id = this.deps.blockIdFromElement(e.target) ?? this.deps.blockIdFromTransfer(e.dataTransfer);
         if (!id || !e.dataTransfer) {
             this.activeDragId = null;
+            this.activeDragText = '';
             return;
         }
         this.activeDragId = id;
+        // 先取选区再写 dataTransfer，避免任何顺序上的意外
+        this.activeDragText = captureSelectedText(window.getSelection(), e.target);
         try {
             e.dataTransfer.setData('text/plain', id);
             e.dataTransfer.setData(BLOCK_ID_TEXT_TYPE, id);
@@ -507,6 +492,7 @@ export class DockController {
 
     private onDragEnd = (): void => {
         this.activeDragId = null;
+        this.activeDragText = '';
         this.hideDrop();
         // hideDrop 内已恢复 pointer-events
     };
@@ -526,6 +512,7 @@ export class DockController {
     private onDrop = (): void => {
         this.hideDrop();
         this.activeDragId = null;
+        this.activeDragText = '';
     };
 
     private bindGlobalDrag(): void {
@@ -547,7 +534,7 @@ export class DockController {
         if (this.retryTimer || this.retrying) return;
         this.retrying = true;
         this.retryTimer = setInterval(() => {
-            if (this.hasLoaded || targetUrl !== this.getUrl()) {
+            if (this.hasLoaded || targetUrl !== this.currentTarget) {
                 this.stopRetry();
                 return;
             }
@@ -561,6 +548,25 @@ export class DockController {
             this.retryTimer = null;
         }
         this.retrying = false;
+    }
+
+    /** 没有地址时的轮询：记录一出现就建媒体（DSH 后启动能自愈） */
+    private startEndpointWatch(): void {
+        if (this.endpointTimer) return;
+        this.endpointTimer = setInterval(() => {
+            if (this.media) { this.stopEndpointWatch(); return; }
+            if (this.getEndpoint().kind === 'ready') {
+                this.stopEndpointWatch();
+                this.createMedia();
+            }
+        }, 3000);
+    }
+
+    private stopEndpointWatch(): void {
+        if (this.endpointTimer) {
+            clearInterval(this.endpointTimer);
+            this.endpointTimer = null;
+        }
     }
 
     private addDragListeners(el: Element): void {
@@ -591,13 +597,19 @@ export class DockController {
     private createMedia = (): void => {
         if (this.media) return;
         this.authGated = false;
-        const url = this.getUrl();
-        // URL 为空（配置缺失）时，显示等待层但不创建媒体；
-        // 用户在设置面板填好地址后切换标签 / 重新启用模块即可恢复
-        if (!url) {
-            this.setOverlay('waiting');
+
+        const endpoint = this.getEndpoint();
+        if (endpoint.kind !== 'ready') {
+            // 没有可用地址：不猜端口、不编 token，如实说明并轮询等待
+            this.currentTarget = '';
+            this.setOverlay('missing');
+            this.startEndpointWatch();
             return;
         }
+
+        const url = endpoint.url;
+        this.currentTarget = url;
+        this.stopEndpointWatch();
         this.setOverlay('waiting');
 
         // 直接创建媒体元素；加载失败由 did-fail-load/onerror/loadTimeout 处理

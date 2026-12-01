@@ -17,11 +17,11 @@ interface IArgs {
 const CATEGORY_LABELS: Record<SettingCategory, string> = {
     toggles: "功能开关",
     pomodoro: "番茄钟",
-    ai: "AI 助手侧边栏",
+    dsh: "DeepSeek Harness 侧边栏",
     websocket: "WebSocket",
 };
 
-const CATEGORY_ORDER: SettingCategory[] = ["toggles", "pomodoro", "ai", "websocket"];
+const CATEGORY_ORDER: SettingCategory[] = ["toggles", "pomodoro", "dsh", "websocket"];
 
 const TOGGLE_GROUP_LABELS: Record<ToggleGroup, string> = {
     writing: "写作编辑",
@@ -49,7 +49,7 @@ const App: Component<IArgs> = (props) => {
         const groups: Record<SettingCategory, IFuncModule[]> = {
             toggles: [],
             pomodoro: [],
-            ai: [],
+            dsh: [],
             websocket: [],
         };
         for (const module of props.modules) {
