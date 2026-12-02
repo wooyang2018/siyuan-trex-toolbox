@@ -318,8 +318,18 @@ function DshBootstrapSection(props: BootstrapSectionProps): JSX.Element {
         );
     };
 
+    /**
+     * 打开「⋯」菜单。
+     *
+     * 两个约束来自实测（宿主的全局点击处理器会干掉刚打开的菜单）：
+     *   1. 触发元素必须带 `data-menu="true"`。思源在 document 层有一个「点菜单外部
+     *      就关菜单」的处理器，它对 `data-menu="true"` 的元素放行；不标记的话，本次
+     *      点击会紧接着把菜单 remove 掉，表现为「点了没反应」。
+     *   2. 再显式 stopPropagation，避免同一次点击继续冒泡到 window 上的其他关闭逻辑。
+     */
     const openMore = (event: MouseEvent) => {
         if (running()) return;
+        event.stopPropagation();
         const rect = (event.currentTarget as HTMLElement).getBoundingClientRect();
         const menu = new Menu('dsh-bootstrap-more');
         menu.addItem({ icon: 'iconRefresh', label: '重新检测', click: () => refresh() });
@@ -353,7 +363,10 @@ function DshBootstrapSection(props: BootstrapSectionProps): JSX.Element {
                         onClick={() => void start(view().primary.mode, view().primary.assumeClosed)}>
                         {view().primary.label}
                     </button>
+                    {/* data-menu="true" 是宿主的豁免标记：没有它，本次点击会被
+                        document 层的「点外部关菜单」处理器立刻把菜单清掉 */}
                     <button class="b3-button b3-button--outline" style={{ ...CONTROL_STYLE, padding: '0 8px' }}
+                        data-menu="true"
                         aria-label="更多" title="更多"
                         disabled={running()}
                         onClick={openMore}>⋯</button>

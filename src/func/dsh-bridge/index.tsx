@@ -15,6 +15,8 @@ import { DshBridgeSettingPanel } from './settings-panel';
 import { DEFAULT_BLOCK_REF_TEMPLATE } from './block-payload';
 
 // ===== 常量 =====
+/** 插件名：设置的存储目录、插件目录都按它拼，避免各处硬编码漂移 */
+const PLUGIN_NAME = 'siyuan-trex-toolbox';
 const DOCK_TYPE = '-dsh-bridge-dock';
 const BLOCK_ID_TEXT_TYPE = 'text/siyuan-block-id';
 const BLOCK_ID_PATTERN = /\b\d{14}-[0-9a-z]{7}\b/i;
@@ -114,10 +116,26 @@ let dshAppPath = '';
 const pluginDirectory = (): string | null => {
     try {
         const base = (window as any)?.siyuan?.config?.system?.dataDir;
-        const name = plugin_?.name;
+        const name = plugin_?.name ?? registeredPluginName();
         const path = (window as any)?.require?.('path');
         if (!base || !name || !path) return null;
         return path.join(base, 'plugins', name);
+    } catch {
+        return null;
+    }
+};
+
+/**
+ * 模块被关掉时 `load()` 没跑过，`plugin_` 还是 null，但设置面板照样会渲染
+ * （`customPanel` 不区分开关状态）。这时从宿主已加载的插件列表里找回自己，
+ * 免得面板显示「无法定位插件目录」这种既不是事实、也没法操作的结论。
+ */
+const registeredPluginName = (): string | null => {
+    try {
+        const self = (window as any)?.siyuan;
+        const plugins = self?.ws?.app?.plugins ?? [];
+        const found = plugins.find((item: any) => item?.name === PLUGIN_NAME);
+        return found?.name ?? null;
     } catch {
         return null;
     }
