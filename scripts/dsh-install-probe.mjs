@@ -11,13 +11,14 @@
  *   临时目录/stage/siyuan-trex-dsh-bundle ← 模拟插件里的 dsh-bundle
  *   ELECTRON_RUN_AS_NODE=1 "<DSH 可执行文件>" scripts/dsh-install-helper.mjs
  *
- * 断言四件事（每一条都对应一个曾经真实坏掉的点）：
+ * 断言这些事（每一条都对应一个曾经真实坏掉的点）：
  *   1. helper 把结论写进了 resultFile —— `runCli` 以 `process.exit` 收尾，
  *      它后面那行 `report({ok:true})` 永远不会执行，stdout 只有 pnpm 的噪音；
- *   2. profile 的 `dependencies` 里出现了这个包；
- *   3. `dsh.profile.bundles` 里也出现了这个包 —— 是 DSH 自己的 `reconcile()`
+ *   2. add 之后 profile 的 `dependencies` 里出现这个包，`node_modules` 能解析到；
+ *   3. `dsh.profile.bundles` 里也出现这个包 —— 是 DSH 自己的 `reconcile()`
  *      写的，所以插件侧那一步只是兜底；
- *   4. `node_modules/<包>` 能解析到真实目录（link: 指向暂存副本）。
+ *   4. **remove 走得通**：pnpm remove 只认包名，传暂存目录路径会直接 exit 1
+ *      （「撤销接入」报错就是这么来的），所以这里必须真跑一次撤销。
  *
  * 用法：
  *   pnpm probe:dsh                # 跑完清理临时目录
@@ -26,7 +27,7 @@
  */
 import { spawnSync } from 'node:child_process';
 import {
-    cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync,
+    cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync,
 } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -74,7 +75,6 @@ const workDir = mkdtempSync(join(tmpdir(), 'dsh-probe-'));
 const dshHome = join(workDir, '.dsh');
 const profileDir = join(dshHome, 'profiles', profile);
 const staged = join(workDir, 'stage', BUNDLE_PACKAGE);
-const resultFile = join(workDir, 'helper-result.json');
 const pkgFile = join(profileDir, 'package.json');
 
 mkdirSync(profileDir, { recursive: true });
@@ -85,74 +85,77 @@ writeFileSync(pkgFile, `${JSON.stringify({
 }, null, 2)}\n`, 'utf8');
 cpSync(bundleSource, staged, { recursive: true });
 
-const spec = JSON.stringify({ op: 'add', profile, target: staged, resultFile });
-console.log(`\n  临时目录: ${workDir}`);
-console.log('  正在调用 helper（真实 DSH + pnpm，通常 1–5 秒）…\n');
-
-const started = Date.now();
-const run = spawnSync(executable, [helperPath, spec], {
-    env: { ...process.env, ELECTRON_RUN_AS_NODE: '1', DSH_HOME: dshHome },
-    encoding: 'utf8',
-    timeout: 300_000,
-});
-const elapsed = Date.now() - started;
-
-if (run.error) {
-    record('helper 能启动', false, String(run.error));
-} else {
-    record('helper 能启动', true, `退出码 ${run.status}，耗时 ${elapsed}ms`);
+/** 调一次 helper：真实 DSH 二进制 + 真实 pnpm，跑在隔离的 DSH_HOME 里 */
+function callHelper(op) {
+    const resultFile = join(workDir, `helper-result-${op}.json`);
+    const spec = JSON.stringify({ op, profile, target: staged, packageName: BUNDLE_PACKAGE, resultFile });
+    const started = Date.now();
+    const run = spawnSync(executable, [helperPath, spec], {
+        env: { ...process.env, ELECTRON_RUN_AS_NODE: '1', DSH_HOME: dshHome },
+        encoding: 'utf8',
+        timeout: 300_000,
+    });
+    const elapsed = Date.now() - started;
+    let reported = null;
+    try {
+        reported = JSON.parse(readFileSync(resultFile, 'utf8'));
+    } catch {
+        reported = null;
+    }
+    return { run, reported, elapsed };
 }
 
-// 1) 结果文件：协议的成败就看这一条
-let reported = null;
-try {
-    reported = JSON.parse(readFileSync(resultFile, 'utf8'));
-} catch {
-    reported = null;
-}
-record(
-    'helper 写回了结果文件',
-    Boolean(reported),
-    reported ? JSON.stringify(reported) : '（没有结果文件：runCli 的 process.exit 掐断了后续代码？）',
-);
-record('结果文件报告成功', reported?.ok === true, reported ? `ok=${reported.ok} exitCode=${reported.exitCode}` : '无结果');
+const readManifest = () => {
+    try {
+        return JSON.parse(readFileSync(pkgFile, 'utf8'));
+    } catch {
+        return null;
+    }
+};
 
-if (!reported) {
+const printTail = (run) => {
     const stdoutTail = (run.stdout ?? '').trim().split(/\r?\n/).filter(Boolean).slice(-3).join(' | ');
     const stderrTail = (run.stderr ?? '').trim().split(/\r?\n/).filter(Boolean).slice(-3).join(' | ');
     console.log(`\n  stdout 末尾: ${stdoutTail || '（空）'}`);
     console.log(`  stderr 末尾: ${stderrTail || '（空）'}`);
-}
+};
 
-// 2) profile 依赖
-let manifest = null;
-try {
-    manifest = JSON.parse(readFileSync(pkgFile, 'utf8'));
-} catch {
-    manifest = null;
-}
+console.log(`\n  临时目录: ${workDir}`);
+console.log('  正在调用 helper（真实 DSH + pnpm，通常 1–5 秒）…\n');
+
+// ── 第一步：add ──
+const added = callHelper('add');
+record('helper 能启动', !added.run.error, added.run.error ? String(added.run.error) : `退出码 ${added.run.status}，耗时 ${added.elapsed}ms`);
+record(
+    'add 写回了结果文件',
+    Boolean(added.reported),
+    added.reported ? JSON.stringify(added.reported) : '（没有结果文件：runCli 的 process.exit 掐断了后续代码？）',
+);
+record('add 报告成功', added.reported?.ok === true, added.reported ? `ok=${added.reported.ok} exitCode=${added.reported.exitCode}` : '无结果');
+if (!added.reported) printTail(added.run);
+
+let manifest = readManifest();
 const specifier = manifest?.dependencies?.[BUNDLE_PACKAGE];
 record('profile dependency 已写入', Boolean(specifier), specifier ?? '（没有这条依赖）');
+record('dsh.profile.bundles 已注册', (manifest?.dsh?.profile?.bundles ?? []).includes(BUNDLE_PACKAGE),
+    (manifest?.dsh?.profile?.bundles ?? []).join(', '));
+const installedDir = join(profileDir, 'node_modules', BUNDLE_PACKAGE);
+record('node_modules 能解析到包', existsSync(join(installedDir, 'package.json')), installedDir);
+record('暂存副本已复制', existsSync(join(staged, 'package.json')), staged);
 
-// 3) bundle 注册（DSH 的 reconcile 写的，不是本脚本写的）
-const bundles = manifest?.dsh?.profile?.bundles ?? [];
-record('dsh.profile.bundles 已注册', bundles.includes(BUNDLE_PACKAGE), bundles.join(', '));
+// ── 第二步：remove（回归点：pnpm remove 只认包名，传路径会 exit 1）──
+console.log('\n  正在验证撤销：pnpm remove 必须用包名，不能用路径\n');
+const removed = callHelper('remove');
+record('remove 能启动', !removed.run.error, removed.run.error ? String(removed.run.error) : `退出码 ${removed.run.status}，耗时 ${removed.elapsed}ms`);
+record('remove 报告成功', removed.reported?.ok === true,
+    removed.reported ? `ok=${removed.reported.ok} exitCode=${removed.reported.exitCode}` : '无结果');
+if (!removed.reported) printTail(removed.run);
 
-// 4) node_modules 解析
-const resolved = join(profileDir, 'node_modules', BUNDLE_PACKAGE);
-let resolvedReal = '';
-try {
-    resolvedReal = realpathSync(resolved);
-} catch {
-    resolvedReal = '';
-}
-let linkKind = '';
-try {
-    linkKind = lstatSync(resolved).isSymbolicLink() ? 'symlink' : 'directory';
-} catch {
-    linkKind = '（缺失）';
-}
-record('node_modules 能解析到包', existsSync(join(resolved, 'package.json')), `${linkKind} → ${resolvedReal || resolved}`);
+manifest = readManifest();
+record('依赖已移除', !manifest?.dependencies?.[BUNDLE_PACKAGE], manifest?.dependencies?.[BUNDLE_PACKAGE] ?? '（已无）');
+record('bundle 注册已移除', !(manifest?.dsh?.profile?.bundles ?? []).includes(BUNDLE_PACKAGE),
+    (manifest?.dsh?.profile?.bundles ?? []).join(', '));
+record('node_modules 里已不存在', !existsSync(installedDir), installedDir);
 
 // ── 汇总 ──
 const failed = results.filter((entry) => !entry.ok);

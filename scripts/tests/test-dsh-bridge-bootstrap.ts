@@ -377,6 +377,8 @@ console.log('\n\x1b[1m▸ 撤销：还原并清理\x1b[0m');
     const undone = await uninstallFromDsh(world.options);
     check('撤销成功', undone.ok, true);
     check('helper op=remove', world.calls[world.calls.length - 1].spec.op, 'remove');
+    check('remove 交给 pnpm 的是包名而不是路径',
+        world.calls[world.calls.length - 1].spec.packageName, BUNDLE_PACKAGE);
     check('bundles 已移除', isBundleRegistered(readPkg(world)), false);
     check('依赖已移除', readPkg(world).dependencies?.[BUNDLE_PACKAGE] ?? null, null);
     check('暂存副本已删除', existsSync(join(world.home, 'local-bundles', BUNDLE_PACKAGE)), false);
@@ -385,6 +387,21 @@ console.log('\n\x1b[1m▸ 撤销：还原并清理\x1b[0m');
     const again = await uninstallFromDsh(world.options);
     check('重复撤销是 no-op', again.ok, true);
     assert(/无需撤销/.test(again.message), '说明没有可撤销的东西');
+    cleanup(world);
+}
+
+console.log('\n\x1b[1m▸ 只登记过、没有依赖时：跳过 pnpm remove，只清理登记\x1b[0m');
+{
+    const world = makeWorld();
+    const manifest = readPkg(world);
+    manifest.dsh.profile.bundles.push(BUNDLE_PACKAGE);
+    writeFileSync(world.pkgFile, JSON.stringify(manifest, null, 2), 'utf8');
+    check('这种状态是 registered-only', detectState(world.options).kind, 'registered-only');
+
+    const undone = await uninstallFromDsh(world.options);
+    check('撤销成功', undone.ok, true);
+    check('没有调用 pnpm（helper）', world.calls.length, 0);
+    check('bundles 已清理', isBundleRegistered(readPkg(world)), false);
     cleanup(world);
 }
 

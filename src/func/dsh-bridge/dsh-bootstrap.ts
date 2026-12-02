@@ -649,7 +649,8 @@ function runHelper(
     target: string,
 ): { ok: boolean; message: string } {
     const resultFile = helperResultFile(bridge);
-    const spec = JSON.stringify({ op, profile, target, resultFile });
+    // remove 必须给 pnpm 包名：pnpm add 收路径，pnpm remove 收包名，传路径会直接 exit 1
+    const spec = JSON.stringify({ op, profile, target, packageName: BUNDLE_PACKAGE, resultFile });
     let stdout = '';
     let stderr = '';
     let exitCode: number | null = null;
@@ -850,9 +851,14 @@ export async function uninstallFromDsh(options: BootstrapOptions): Promise<StepR
     const executable = resolveExecutable(bridge, options);
     if (!executable) return { ok: false, message: '找不到 DeepSeek Harness 可执行文件', steps };
 
-    const removed = runHelper(bridge, executable, options, 'remove', target.profile, target.staged);
-    if (!removed.ok) return { ok: false, message: `DSH 卸载失败：${removed.message}`, steps };
-    record(`removed → profile ${target.profile}`);
+    if (state.status.specifier) {
+        const removed = runHelper(bridge, executable, options, 'remove', target.profile, target.staged);
+        if (!removed.ok) return { ok: false, message: `DSH 卸载失败：${removed.message}`, steps };
+        record(`removed → ${BUNDLE_PACKAGE}`);
+    } else {
+        // 只登记过、package.json 里根本没有这条依赖：没有东西可让 pnpm 删
+        record('暂无依赖记录，跳过 pnpm remove');
+    }
 
     const pkgFile = bridge.path.join(target.profileDir, 'package.json');
     try {

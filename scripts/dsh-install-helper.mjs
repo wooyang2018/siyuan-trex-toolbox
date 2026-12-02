@@ -21,7 +21,11 @@
  * 用法：
  *   ELECTRON_RUN_AS_NODE=1 "<DSH 可执行文件>" dsh-install-helper.mjs '<json>'
  *
- * json: { op: 'add' | 'remove', profile: string, target: string, resultFile?: string }
+ * json: { op: 'add' | 'remove', profile: string, target: string,
+ *         packageName?: string, resultFile?: string }
+ *
+ * remove 用 packageName，add 用 target：`pnpm add` 收目录路径，`pnpm remove`
+ * 只收包名，把路径交给它只会得到 exit 1。
  */
 
 import { writeFileSync } from 'node:fs'
@@ -47,9 +51,15 @@ try {
     process.exit(2)
 }
 
-const { op, profile, target, resultFile } = spec ?? {}
+const { op, profile, target, packageName, resultFile } = spec ?? {}
 if ((op !== 'add' && op !== 'remove') || typeof profile !== 'string' || !profile || typeof target !== 'string' || !target) {
     report({ ok: false, error: 'bad-spec', message: '需要 { op: add|remove, profile, target }' })
+    process.exit(2)
+}
+// pnpm add 收路径，pnpm remove 只收包名 —— 传路径会得到 exit 1（"Command failed"）。
+const removeTarget = typeof packageName === 'string' && packageName ? packageName : null
+if (op === 'remove' && !removeTarget) {
+    report({ ok: false, error: 'bad-spec', message: 'remove 需要 packageName（pnpm remove 只认包名）' })
     process.exit(2)
 }
 
@@ -92,7 +102,9 @@ async function main() {
     }
 
     // runCli 自己解析 process.argv，所以按 launcher 的形态摆好。
-    process.argv = [process.execPath, 'dsh', 'plugin', '--profile', profile, op, target]
+    // add 用暂存目录路径；remove 必须用包名，pnpm 不接受路径。
+    const argument = op === 'remove' ? removeTarget : target
+    process.argv = [process.execPath, 'dsh', 'plugin', '--profile', profile, op, argument]
     try {
         await module.runCli({ manageDesktopProfile: true })
     } catch (error) {
