@@ -13,10 +13,10 @@ import { createServer } from 'node:http';
 import { get as httpGet } from 'node:http';
 import {
     cpSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync,
-    renameSync, rmSync, writeFileSync, copyFileSync,
+    renameSync, rmSync, symlinkSync, writeFileSync, copyFileSync,
 } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 
 const OK = (value) => ({ ok: true, value });
 
@@ -60,10 +60,20 @@ const HANDLERS = {
     'child.spawnSync': ([executable, argv, options]) => {
         const spec = safeParse(argv?.[1]);
         spawnLog.push({ executable, argv, spec, env: options?.env ?? null });
-        // helper 的真实协议：结论写 resultFile。这里照做，runHelper 才会认为成功。
-        if (spec && typeof spec.resultFile === 'string' && spec.resultFile) {
-            writeFileSync(spec.resultFile, `${JSON.stringify({ ok: true, exitCode: 0, op: spec.op, profile: spec.profile })}\n`, 'utf8');
+
+        // 不能只回报成功：pnpm 的真实副作用是「把包链进 node_modules」，
+        // 少了这一步，面板会在装完之后再探测一次、然后报「仍解析不到」——
+        // 那是夹具造成的假失败，不是产品问题。
+        if (spec && typeof spec === 'object') {
+            try {
+                applyPackageSideEffect(spec);
+            } catch (error) {
+                writeResultFile(spec, { ok: false, exitCode: 1, op: spec.op, error: String(error) });
+                return { status: 1, stdout: '', stderr: String(error) };
+            }
         }
+        // helper 的真实协议：结论写 resultFile。这里照做，runHelper 才会认为成功。
+        writeResultFile(spec, { ok: true, exitCode: 0, op: spec?.op, profile: spec?.profile });
         return { ...spawnResult, error: spawnResult.error ?? undefined };
     },
     /**
@@ -109,12 +119,53 @@ const safeParse = (text) => {
     try { return JSON.parse(text); } catch { return text; }
 };
 
+/** 把结论写进 helper 的结果文件（`process.on('exit')` 的同步落盘语义） */
+function writeResultFile(spec, payload) {
+    if (!spec || typeof spec.resultFile !== 'string' || !spec.resultFile) return;
+    try {
+        writeFileSync(spec.resultFile, `${JSON.stringify(payload)}\n`, 'utf8');
+    } catch { /* 写不了就让调用方退回 stdout 约定 */ }
+}
+
+/** 当前夹具的 DSH home（startRpcServer 时定，页面切环境时同步更新） */
+let currentHome = null;
+export function setCurrentHome(home) {
+    currentHome = home;
+}
+
+/**
+ * 复现 `dsh plugin add|remove` 对 profile 的实际影响。
+ *
+ * 真机上是 pnpm 把包链进 `<profile>/node_modules/<包>` 并改 `package.json`；
+ * 夹具只做「链文件」这一件事 —— 面板装完会再探测一次，只要链接在，
+ * `inspectPackage` 就能解析到，不会报「仍解析不到」。
+ */
+function applyPackageSideEffect(spec) {
+    const { op, profile, target, packageName } = spec;
+    const home = currentHome;
+    if (!home) return;
+    const profileDir = join(home, 'profiles', profile);
+    const modulesDir = join(profileDir, 'node_modules');
+    const name = packageName || (typeof target === 'string' ? basename(target) : null);
+    if (!name) return;
+
+    const linkPath = join(modulesDir, name);
+    if (op === 'add') {
+        mkdirSync(modulesDir, { recursive: true });
+        rmSync(linkPath, { recursive: true, force: true });
+        symlinkSync(target, linkPath, 'junction');
+    } else if (op === 'remove') {
+        rmSync(linkPath, { recursive: true, force: true });
+    }
+}
+
 /**
  * @param {object} options
  * @param {string} options.hostDir 页面里 os.homedir() 应该返回的目录（临时 home）
  * @param {number} [options.port] 0 = 随机
  */
 export async function startRpcServer({ hostDir, pageBuilder, port = 0 }) {
+    currentHome = hostDir;
     const server = createServer((req, res) => {
         // 页面在思源的 origin（如 :6806）上，RPC 在另一个端口 → 跨源。
         // 同步 XHR 不能做预检，所以请求体走 text/plain（简单请求），只靠 CORS 头放行。

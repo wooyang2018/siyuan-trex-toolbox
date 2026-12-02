@@ -24,7 +24,7 @@ import { join } from 'node:path';
 
 import { Cdp, pickPageTarget } from './cdp.mjs';
 import { makeDshHome, readManifest, bundled, writeBundleSource, startFakeDsh, BUNDLE } from './fixtures.mjs';
-import { startRpcServer, spawnLog, resetSpawnLog } from './rpc-server.mjs';
+import { startRpcServer, spawnLog, resetSpawnLog, setCurrentHome } from './rpc-server.mjs';
 
 // =====================================================================
 // 参数
@@ -374,6 +374,230 @@ function readInstalledVersion(home) {
 }
 
 /**
+ * 换到另一个临时 DSH 环境并重开设置面板。
+ *
+ * 重开而不是点「重新检测」：面板 mount 时必定重新探测一遍，
+ * 不会读到上一个场景残留的 state（切 tab 不会触发探测）。
+ */
+async function switchHomeAndReopen(cdp, home, { expectText = 'DSH 运行中', attempts = 14 } = {}) {
+    // Node 侧的假 pnpm 也要跟着换 home，否则 add/remove 会作用在上一个环境上
+    setCurrentHome(home);
+    await cdp.eval(`
+        window.process.env.DSH_HOME = ${JSON.stringify(home)};
+        if (Array.isArray(window.siyuan.dialogs)) {
+            window.siyuan.dialogs.slice().forEach((d) => {
+                try { d.destroy(); } catch { /* 已经关掉 */ }
+            });
+        }
+        return true;
+    `);
+    await sleep(700);
+    await openPanel(cdp);
+
+    // 探测分两拍：同步的 state/drift 先出，异步存活探测后到
+    let panel = null;
+    for (let attempt = 0; attempt < attempts; attempt++) {
+        await sleep(400);
+        panel = await panelSnapshot(cdp);
+        if ((panel?.rows[0]?.desc ?? '').includes(expectText)) break;
+    }
+    return panel;
+}
+
+/** 点面板里的主按钮（不是 ⋯），返回是否点到 */
+async function clickPrimary(cdp, label) {
+    return cdp.eval(`
+        const dialog = (() => {
+                        const all = Array.from(document.querySelectorAll('.b3-dialog'));
+                        const visible = all.filter((d) => d.offsetParent !== null && !d.classList.contains('fn__none'));
+                        return visible[visible.length - 1] ?? all[all.length - 1];
+                    })();
+        const target = ${JSON.stringify(label)};
+        const button = Array.from(dialog.querySelectorAll('button'))
+            .find((b) => b.textContent.trim() === target && b.textContent.trim() !== '⋯');
+        if (!button) return false;
+        button.click();
+        return true;
+    `);
+}
+
+/**
+ * registered-only + DSH 正在运行。
+ *
+ * 这一档之前没覆盖：状态行要报「接入不完整」，主按钮是「修复接入」，
+ * 而修复同样是写 profile 的动作，DSH 在跑时必须被拦。
+ */
+async function scenarioRegisteredOnlyRunning(cdp, { bundleSource, work }) {
+    console.log('\n\x1b[1m▸ 接入不完整 + DSH 正在运行：修复也要被拦住\x1b[0m');
+
+    const fake = await startFakeDsh();
+    const halfHome = join(work, '.dsh-half');
+    makeDshHome(halfHome, {
+        state: 'registered-only',
+        bundleSource,
+        recordUrl: `${fake.origin}/?token=e2e-fake-token`,
+    });
+
+    try {
+        const panel = await switchHomeAndReopen(cdp, halfHome, { expectText: '需先退出' });
+        const status = panel.rows[0];
+
+        assert(/需先退出|DSH 运行中/.test(status?.desc ?? ''),
+            '状态行点明 DSH 正在运行、要先退出', status?.desc);
+        assert(/登记|找不到包|不完整/.test(status?.desc ?? ''),
+            '状态行同时说清「接入不完整」', status?.desc);
+        check('徽标是「接入不完整」', status?.badge.includes('接入不完整'), true);
+
+        const label = status.buttons.find((b) => !b.disabled && b.label !== '⋯')?.label;
+        check('主按钮是「修复接入」', label, '修复接入');
+
+        await cdp.eval('window.siyuan.menus.menu.remove(); return true;');
+        await sleep(200);
+        resetSpawnLog();
+        assert(await clickPrimary(cdp, '修复接入'), '点到「修复接入」');
+        await sleep(2500);
+
+        assert(spawnLog.length === 0, '被拦下：没有真的调 pnpm',
+            JSON.stringify(spawnLog.map((c) => c.spec?.op)));
+
+        const after = await panelSnapshot(cdp);
+        const blockedLabel = after.rows[0].buttons.find((b) => !b.disabled && b.label !== '⋯')?.label;
+        check('按钮就地换成「我已退出，继续」', blockedLabel, '我已退出，继续');
+
+        // 点继续 → 应该真的去装（op=add）
+        resetSpawnLog();
+        assert(await clickPrimary(cdp, '我已退出，继续'), '点到「我已退出，继续」');
+        await sleep(3000);
+        check('继续之后真的调用 helper 装包', spawnLog.at(-1)?.spec?.op, 'add');
+    } finally {
+        await fake.close();
+    }
+}
+
+/**
+ * 确认框打开时重复操作。
+ *
+ * 撤销是不可逆动作，这里关心两件事：
+ *   1. 连点 ⋯ 不会在页面上堆出两个菜单（宿主是同一个单例）；
+ *   2. 确认框打开时，任何「再点一次」都不能让它悄悄变成两次执行。
+ *
+ * 实测到的宿主行为（记录下来，免得以后误以为是自己写的 bug）：
+ *   - 再点一次 ⋯ 是开/关切换：第二次会把已打开的菜单关掉，不是再开一个；
+ *   - 确认框开着时点别处，宿主的 confirm 会把确认框关掉（等于取消），
+ *     所以这不可能是「误确认」，只会是「白点一次」——安全但丢意图。
+ */
+async function scenarioConfirmDialogSafety(cdp, { bundleSource, work }) {
+    console.log('\n\x1b[1m▸ 确认框挡住重复操作\x1b[0m');
+
+    // DSH 已退出 + 已安装，撤销才是可执行的。
+    // 用一份全新的 bundle 源，避免前面场景改过的内容让它显示「有更新」。
+    const freshSource = writeBundleSource(join(work, 'bundle-for-confirm'), { version: '2.0.0' });
+    const closedHome = join(work, '.dsh-closed');
+    makeDshHome(closedHome, { state: 'installed', bundleSource: freshSource, recordUrl: null });
+
+    const panel = await switchHomeAndReopen(cdp, closedHome, { expectText: 'DSH 未运行' });
+    assert(/已接入|bundle/.test(panel?.rows[0]?.desc ?? ''),
+        '环境是「已安装 + DSH 未运行」', panel?.rows[0]?.desc);
+
+    // 连点两次 ⋯：宿主的菜单单例同一时刻只能有一个
+    await cdp.eval('window.siyuan.menus.menu.remove(); return true;');
+    const more = panel.more;
+    await cdp.clickAt(more.x, more.y);
+    await sleep(400);
+    const firstOpen = await menuSnapshot(cdp);
+    assert(firstOpen.visible, '第一次点 ⋯ 打开菜单', JSON.stringify(firstOpen));
+
+    await cdp.clickAt(more.x, more.y);
+    await sleep(400);
+    const secondOpen = await menuSnapshot(cdp);
+    const menusOnPage = await cdp.eval(`
+        return Array.from(document.querySelectorAll('.b3-menu')).filter((m) => !m.classList.contains('fn__none')).length;
+    `);
+    // 第二次是开/关切换：要么还开着、要么被关掉，但绝不能变成两个
+    assert(menusOnPage <= 1, '页面上不会同时出现两个菜单', `实到 ${menusOnPage} 个`);
+    check('第二次点击不会让菜单变成「可见但空」', secondOpen.visible ? secondOpen.items.length > 0 : true, true);
+
+    // 打开撤销确认框
+    resetSpawnLog();
+    await cdp.eval('window.siyuan.menus.menu.remove(); return true;');
+    await sleep(200);
+    await cdp.clickAt(more.x, more.y);
+    await sleep(400);
+    assert(await clickMenuItem(cdp, '撤销接入'), '点到「撤销接入…」');
+    await sleep(700);
+
+    const confirmDialogs = () => cdp.eval(`
+        return Array.from(document.querySelectorAll('.b3-dialog--open'))
+            .filter((d) => (d.textContent || '').includes('撤销接入 DSH')).length;
+    `);
+    check('确认框只出现一个', await confirmDialogs(), 1);
+    assert(spawnLog.length === 0, '确认之前一次都没有真的执行',
+        JSON.stringify(spawnLog.map((c) => c.spec?.op)));
+
+    // 确认框开着时去点 ⋯：不管宿主管不管，都不能变成「执行了两次」
+    await cdp.clickAt(more.x, more.y);
+    await sleep(600);
+    assert(spawnLog.length === 0, '点别处不会导致撤销被执行',
+        JSON.stringify(spawnLog.map((c) => c.spec?.op)));
+
+    // 把可能残留的对话框收干净，再走一遍完整确认
+    await cdp.eval(`
+        window.siyuan.menus.menu.remove();
+        if (Array.isArray(window.siyuan.dialogs)) {
+            window.siyuan.dialogs.slice().forEach((d) => {
+                if ((d.element?.textContent || '').includes('撤销接入 DSH')) {
+                    try { d.destroy(); } catch { /* 已关闭 */ }
+                }
+            });
+        }
+        return true;
+    `);
+    await sleep(500);
+
+    resetSpawnLog();
+    await cdp.eval('window.siyuan.menus.menu.remove(); return true;');
+    await cdp.clickAt(more.x, more.y);
+    await sleep(400);
+    assert(await clickMenuItem(cdp, '撤销接入'), '再次打开撤销确认');
+    await sleep(600);
+    const buttons = await cdp.eval(`
+        const d = Array.from(document.querySelectorAll('.b3-dialog--open'))
+            .find((x) => (x.textContent || '').includes('撤销接入 DSH'));
+        return d ? Array.from(d.querySelectorAll('button')).map((b) => b.textContent.trim()) : [];
+    `);
+    assert(buttons.length >= 2, '确认框里同时有确认与取消', buttons.join(' | '));
+
+    // 先取消：不应执行
+    await cdp.eval(`
+        const d = Array.from(document.querySelectorAll('.b3-dialog--open'))
+            .find((x) => (x.textContent || '').includes('撤销接入 DSH'));
+        const button = d && Array.from(d.querySelectorAll('button')).find((b) => /取消/.test(b.textContent));
+        if (button) button.click();
+        return true;
+    `);
+    await sleep(900);
+    assert(spawnLog.length === 0, '点「取消」后没有执行任何动作',
+        JSON.stringify(spawnLog.map((c) => c.spec?.op)));
+
+    // 再确认：只执行一次
+    await cdp.eval('window.siyuan.menus.menu.remove(); return true;');
+    await cdp.clickAt(more.x, more.y);
+    await sleep(400);
+    assert(await clickMenuItem(cdp, '撤销接入'), '第三次打开撤销确认');
+    await sleep(600);
+    await cdp.eval(`
+        const d = Array.from(document.querySelectorAll('.b3-dialog--open'))
+            .find((x) => (x.textContent || '').includes('撤销接入 DSH'));
+        const button = d && Array.from(d.querySelectorAll('button')).find((b) => /确定|确认/.test(b.textContent));
+        if (button) button.click();
+        return true;
+    `);
+    await sleep(2500);
+    const removeCalls = spawnLog.filter((c) => c.spec?.op === 'remove').length;
+    check('确认之后只执行了一次撤销', removeCalls, 1);
+}
+
+/**
  * 「DSH 正在运行」场景。
  *
  * 走的是真实交互顺序，而不是先替用户想好：
@@ -398,31 +622,9 @@ async function scenarioRunning(cdp, { bundleSource, work }) {
     });
 
     try {
-        // 换成「DSH 在跑」的环境，然后重开设置面板。
-        // 重开比「点菜单里的重新检测」可靠：面板 mount 时必定重新探测一遍，
-        // 不会读到上一个场景残留的 state。
-        await cdp.eval(`
-            window.process.env.DSH_HOME = ${JSON.stringify(runningHome)};
-            // 用宿主的 dialog 实例关，别靠点按钮猜选择器
-            if (Array.isArray(window.siyuan.dialogs)) {
-                window.siyuan.dialogs.slice().forEach((d) => {
-                    try { d.destroy(); } catch { /* 已经关掉 */ }
-                });
-            }
-            return true;
-        `);
-        await sleep(700);
-        await openPanel(cdp);
+        const panel = await switchHomeAndReopen(cdp, runningHome);
 
-        // 探测分两拍：同步的 state/drift 先出，异步存活探测后到
-        let panel = null;
-        for (let attempt = 0; attempt < 12; attempt++) {
-            await sleep(400);
-            panel = await panelSnapshot(cdp);
-            if ((panel?.rows[0]?.desc ?? '').includes('DSH 运行中')) break;
-        }
-
-        let status = panel.rows[0];
+        const status = panel.rows[0];
         assert((status?.desc ?? '').includes('DSH 运行中'),
             '状态行点明 DSH 正在运行', status?.desc);
         check('摘要同时给出 bundle 版本差异', status?.desc.includes('0.9.0 → 内置 1.0.0'), true);
@@ -435,48 +637,25 @@ async function scenarioRunning(cdp, { bundleSource, work }) {
         resetSpawnLog();
         const primaryLabel = status.buttons.find((b) => !b.disabled && b.label !== '⋯')?.label;
         assert(Boolean(primaryLabel), '主按钮可点', JSON.stringify(status.buttons));
-        const clicked = await cdp.eval(`
-            const dialog = (() => {
-                            const all = Array.from(document.querySelectorAll('.b3-dialog'));
-                            const visible = all.filter((d) => d.offsetParent !== null && !d.classList.contains('fn__none'));
-                            return visible[visible.length - 1] ?? all[all.length - 1];
-                        })();
-            const label = ${JSON.stringify(primaryLabel)};
-            const button = Array.from(dialog.querySelectorAll('button'))
-                .find((b) => b.textContent.trim() === label && b.textContent.trim() !== '⋯');
-            if (!button) return false;
-            button.click();
-            return true;
-        `);
-        assert(clicked, `点到主按钮「${primaryLabel}」`);
+        assert(await clickPrimary(cdp, primaryLabel), `点到主按钮「${primaryLabel}」`);
         await sleep(2500);
 
         assert(spawnLog.length === 0, '第一次点击被拦下，没有真的动 profile',
             JSON.stringify(spawnLog.map((c) => c.spec?.op)));
 
-        panel = await panelSnapshot(cdp);
-        status = panel.rows[0];
-        const blockedButton = status.buttons.find((b) => !b.disabled && b.label !== '⋯');
+        const blockedPanel = await panelSnapshot(cdp);
+        const statusAfterBlock = blockedPanel.rows[0];
+        const blockedButton = statusAfterBlock.buttons.find((b) => !b.disabled && b.label !== '⋯');
         check('按钮就地换成「我已退出，继续」', blockedButton?.label, '我已退出，继续');
-        assert(/请先退出|正在运行/.test(status?.desc ?? ''), '状态行给出被拦的原因',
-            status?.desc);
-        assert(panel.rows.length <= 3, '被拦下也没有多出一行',
-            `${panel.rows.length} 行：${panel.rows.map((r) => r.title).join(' | ')}`);
+        assert(/请先退出|正在运行/.test(statusAfterBlock?.desc ?? ''), '状态行给出被拦的原因',
+            statusAfterBlock?.desc);
+        assert(blockedPanel.rows.length <= 3, '被拦下也没有多出一行',
+            `${blockedPanel.rows.length} 行：${blockedPanel.rows.map((r) => r.title).join(' | ')}`);
 
         // 点「我已退出，继续」→ assumeClosed 生效，真的执行
         const beforeVersion = readManifest(runningHome) && readInstalledVersion(runningHome);
         resetSpawnLog();
-        await cdp.eval(`
-            const dialog = (() => {
-                            const all = Array.from(document.querySelectorAll('.b3-dialog'));
-                            const visible = all.filter((d) => d.offsetParent !== null && !d.classList.contains('fn__none'));
-                            return visible[visible.length - 1] ?? all[all.length - 1];
-                        })();
-            const button = Array.from(dialog.querySelectorAll('button'))
-                .find((b) => b.textContent.trim() === '我已退出，继续');
-            if (button) button.click();
-            return true;
-        `);
+        assert(await clickPrimary(cdp, '我已退出，继续'), '点到「我已退出，继续」');
         await sleep(3000);
 
         // update 不经过 helper（它只覆盖暂存副本里的文件），所以断言「文件真的换了」
@@ -615,8 +794,10 @@ async function main() {
         assert(finalMenu.items.some((item) => item.label.startsWith('撤销接入') && item.disabled),
             '未接入时撤销项是灰的');
 
-        // 最后一个场景要重造 home（前一个场景已把 bundle 撤掉），所以放在截图前
+        // 后面的场景都要重造 home（前面的场景已经把 bundle 撤掉），所以放在截图前
+        await scenarioConfirmDialogSafety(cdp, { bundleSource, work });
         await scenarioRunning(cdp, { bundleSource, work });
+        await scenarioRegisteredOnlyRunning(cdp, { bundleSource, work });
 
         const shot = join(OUT_DIR, 'panel.png');
         await cdp.screenshot(shot);
