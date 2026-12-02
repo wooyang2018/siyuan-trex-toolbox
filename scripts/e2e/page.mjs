@@ -190,8 +190,38 @@ export const panelSnapshot = (cdp) => cdp.eval(`
             h: Math.round(rect.height),
             dataMenu: more.getAttribute('data-menu'),
         } : null,
-        hasPathInput: !!dialog.querySelector('input[placeholder*="DeepSeek Harness.exe"]'),
+        hasAppPath: !!dialog.querySelector('#dsh-app-path'),
     };
+`);
+
+/** 「DSH 程序」行显示的路径（只读文本） */
+export const readAppPath = (cdp) => cdp.eval(`
+    ${TOP_DIALOG_BODY}
+    return dialog ? (dialog.querySelector('#dsh-app-path')?.textContent || '').trim() : '';
+`);
+
+/** 设定下一次「选择程序…」拿到的答案（`{ canceled, filePaths }`） */
+export const answerDialog = (cdp, answer) => cdp.eval(`
+    window.__e2eDialogAnswer = ${JSON.stringify(answer)};
+    return true;
+`);
+
+/** 已经发生过的对话框调用，用来断言通道与载荷 */
+export const dialogCalls = (cdp) => cdp.eval('return window.__e2eDialogCalls || [];');
+
+/** 点某一行里的按钮；行内没有这个按钮（或被禁用）时返回 false */
+export const clickRowButton = (cdp, rowTitle, label) => cdp.eval(`
+    ${TOP_DIALOG_BODY}
+    if (!dialog) return false;
+    const title = ${JSON.stringify(rowTitle)};
+    const row = Array.from(dialog.querySelectorAll('.config__item')).find((r) =>
+        (((r.querySelector('.b3-label__text')?.previousElementSibling?.textContent) || '').trim()) === title);
+    if (!row) return false;
+    const button = Array.from(row.querySelectorAll('button'))
+        .find((b) => b.textContent.trim() === ${JSON.stringify(label)});
+    if (!button || button.hasAttribute('disabled')) return false;
+    button.click();
+    return true;
 `);
 
 /** 宿主菜单的当前状态 */

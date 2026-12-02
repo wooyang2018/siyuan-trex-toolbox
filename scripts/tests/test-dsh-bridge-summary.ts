@@ -36,7 +36,7 @@ console.log('\n\x1b[1m▸ 已接入且最新\x1b[0m');
     check('摘要', v.summary, ['已接入 profile「desktop」', 'bundle 1.0.0', 'DSH 运行中'].join(SUMMARY_SEPARATOR));
     check('主按钮不可做事', v.primary.mode, 'none');
     check('无提示', v.alert, null);
-    check('不需要路径行', v.needsPath, false);
+    check('有程序时不报缺程序', v.missingExecutable, false);
     assert(!/link:|node_modules|25/.test(v.summary), '摘要不带依赖串 / 路径 / 文件数');
 
     const stopped = summarizeBootstrap(base({ alive: { running: false, reason: '已无响应' } }));
@@ -88,12 +88,12 @@ console.log('\n\x1b[1m▸ 未接入 / 不完整 / 无法检测\x1b[0m');
 console.log('\n\x1b[1m▸ 没有 DSH 程序\x1b[0m');
 {
     const v = summarizeBootstrap(base({ exe: { path: null, verified: false, candidates: ['a', 'b'] } }));
-    check('露出路径行', v.needsPath, true);
+    check('缺程序时摘要点明', v.missingExecutable, true);
     assert(v.summary.includes('未找到 DSH 程序'), '摘要点明缺程序');
     assert(segments(v.summary).length <= 3, '摘要不超过三段');
 
     const manual = summarizeBootstrap(base({ exe: { path: null, verified: false, candidates: [] }, appPath: 'D:/x.exe' }));
-    check('手动填了路径就不再要求', manual.needsPath, false);
+    check('已选程序就不再要求', manual.missingExecutable, false);
 }
 
 console.log('\n\x1b[1m▸ 被拦下 / 失败 / 执行中\x1b[0m');

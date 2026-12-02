@@ -3,7 +3,7 @@
  *
  * 只负责组合：真正的实现在 `./settings/` 下按职责拆开 ——
  *   - `drag-payload-section.tsx`  拖拽载荷
- *   - `bootstrap-section.tsx`     接入区（状态行 + 路径行 + ⋯ 菜单）
+ *   - `bootstrap-section.tsx`     接入区（状态行 + 常驻的程序行 + ⋯ 菜单）
  *   - `diagnostics.ts`            「复制诊断信息」的文本（纯函数，可单测）
  *   - `shared.ts`                 样式常量与转义
  *

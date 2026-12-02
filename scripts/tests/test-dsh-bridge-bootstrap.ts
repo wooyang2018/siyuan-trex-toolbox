@@ -31,6 +31,7 @@ const {
     detectBundleDrift,
     inspectPackage,
     probeExecutable,
+    executableFromSelection,
     installToDsh,
     uninstallFromDsh,
     updateInstalledBundle,
@@ -222,6 +223,46 @@ console.log('\n\x1b[1m▸ 可执行文件：先探测，优先确认「旁边有
     const confirmed = probeExecutable({ ...world.options, appExecutable: realExe });
     check('app.asar 存在时确认安装', confirmed.verified, true);
     check('返回确认过的路径', confirmed.path, realExe);
+    cleanup(world);
+}
+
+// ── 选中项归一化：macOS 的 .app ──
+console.log('\n\x1b[1m▸ 选中项归一化：macOS 的 .app 落到包内可执行文件\x1b[0m');
+{
+    const world = makeWorld();
+    const app = join(world.home, 'Applications', 'DeepSeek Harness.app');
+    const macos = join(app, 'Contents', 'MacOS');
+    mkdirSync(macos, { recursive: true });
+    writeFileSync(join(macos, 'DeepSeek Harness'), 'stub', 'utf8');
+    mkdirSync(join(app, 'Contents', 'Resources', 'app.asar'), { recursive: true });
+
+    const mac = { ...world.options, platform: 'darwin' };
+    const fromBundle = probeExecutable({ ...mac, appExecutable: app });
+    check('选 .app 也能落到可执行文件', fromBundle.path, join(macos, 'DeepSeek Harness'));
+    check('.app 的 app.asar 位置被认出来', fromBundle.verified, true);
+    check('候选报的是实际探测的路径', fromBundle.candidates, [join(macos, 'DeepSeek Harness')]);
+
+    const fromBinary = probeExecutable({ ...mac, appExecutable: join(macos, 'DeepSeek Harness') });
+    check('直接选包内二进制同样确认', fromBinary.verified, true);
+
+    // 包内没有 app.asar：能跑，但不该说「确认」
+    const bare = join(world.home, 'Bare.app');
+    mkdirSync(join(bare, 'Contents', 'MacOS'), { recursive: true });
+    writeFileSync(join(bare, 'Contents', 'MacOS', 'Bare'), 'stub', 'utf8');
+    const unverified = probeExecutable({ ...mac, appExecutable: bare });
+    check('没有 app.asar 不算确认', unverified.verified, false);
+    check('但仍报告找到可执行文件', unverified.path, join(bare, 'Contents', 'MacOS', 'Bare'));
+
+    // 包里没有可执行文件：不能把目录当程序去 spawn
+    const hollow = join(world.home, 'Hollow.app');
+    mkdirSync(hollow, { recursive: true });
+    check('.app 里没有可执行文件 → 找不到', probeExecutable({ ...mac, appExecutable: hollow }).path, null);
+
+    // Windows「复制为路径」会带引号；.app 形状只在 darwin 下展开
+    check('剥掉首尾引号',
+        executableFromSelection('"D:/x/DeepSeek Harness.exe"', 'win32'), 'D:/x/DeepSeek Harness.exe');
+    check('win32 不动 .app 形状的字符串',
+        executableFromSelection('C:/x/A.app', 'win32'), 'C:/x/A.app');
     cleanup(world);
 }
 

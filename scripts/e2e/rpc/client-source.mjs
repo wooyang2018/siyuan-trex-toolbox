@@ -55,6 +55,32 @@ export function buildRequireSource(port, hostDir) {
 
     window.__e2eProbe = (url) => ({ jobId: call('http.probe', [url]).jobId, cancelled: false });
 
+    /**
+     * 系统文件选择器替身。
+     *
+     * 面板的「选择程序…」走宿主的 siyuan-get IPC（Electron 渲染进程专有），
+     * 而这里跑的是浏览器里的思源前端，所以只能替身。答案由用例写进
+     * window.__e2eDialogAnswer（对象或函数），调用记录留在 __e2eDialogCalls 里，
+     * 用来断言载荷是否带对了 filters / properties。
+     *
+     * 注意：这一段是**字符串里的代码**，注释里不要出现反引号或美元花括号，
+     * 否则会把外层模板串截断。
+     */
+    const electron = {
+        ipcRenderer: {
+            invoke: (channel, payload) => {
+                window.__e2eDialogCalls = window.__e2eDialogCalls || [];
+                window.__e2eDialogCalls.push({ channel, payload });
+                const answer = window.__e2eDialogAnswer;
+                return Promise.resolve(
+                    typeof answer === 'function'
+                        ? answer(payload)
+                        : (answer || { canceled: true, filePaths: [] }),
+                );
+            },
+        },
+    };
+
     /** 回调式 http.get：起后台 job，用 setTimeout 轮询真实探测结论 */
     const http = {
         get(url, options, callback) {
@@ -95,6 +121,7 @@ export function buildRequireSource(port, hostDir) {
         if (id === 'os') return os;
         if (id === 'child_process') return child;
         if (id === 'http') return http;
+        if (id === 'electron') return electron;
         return undefined;
     };
     window.__e2eHostDir = ${JSON.stringify(hostDir)};

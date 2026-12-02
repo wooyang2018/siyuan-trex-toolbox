@@ -1,10 +1,12 @@
 /**
- * 「DSH 接入」区：一行状态 + 按需展开的路径行。
+ * 「DSH 接入」区：一行状态 + 常驻的「DSH 程序」行。
  *
  * 布局约束（改之前先读）：
  * - 状态点、一句话、主按钮、「⋯」共处一行；细节进「⋯」菜单与「复制诊断信息」；
  * - 失败或被 DSH 运行拦下时，同一行的说明里多一行红字，**不新增行**；
- * - 路径输入行只在探测不到程序、或用户从菜单打开时出现。
+ * - 「DSH 程序」行**常驻**，只读展示当前用的程序：不允许手填，路径只能来自
+ *   系统文件选择器或自动探测。菜单只放动作，不放「显隐」（曾经把「指定 DSH
+ *   程序」折叠进「⋯」，用户找不到它）。
  *
  * 这个文件只负责呈现与交互；「当前是什么状态、主按钮该叫什么」的判断全在
  * `bootstrap-summary.ts` 的纯函数里，那边有单测。
@@ -35,6 +37,7 @@ import {
     type BlockedAction,
     type PrimaryMode,
 } from '../bootstrap-summary';
+import { dialogStartPath, pickAppExecutable } from '../app-picker';
 import { buildDiagnostics } from './diagnostics';
 import { CONTROL_STYLE, TONE_COLOR, escapeHtml } from './shared';
 
@@ -45,8 +48,17 @@ export interface BootstrapSectionProps {
     endpoint: () => DshEndpoint;
 }
 
-/** 手输路径后等多久再探测：太短会逐键重跑，太长会显得没反应 */
-const PATH_PROBE_DELAY_MS = 350;
+/** 只用来把「选程序…」的对话框开在合适位置、以及挑选合适的文案 */
+const hostPlatform = (): string => {
+    try {
+        return typeof process !== 'undefined' ? (process.platform ?? '') : '';
+    } catch {
+        return '';
+    }
+};
+
+/** 只有思源桌面端（Electron 渲染进程）能打开系统文件选择器 */
+const canBrowse = (): boolean => typeof (window as any)?.require === 'function';
 
 export function DshBootstrapSection(props: BootstrapSectionProps): JSX.Element {
     const [state, setState] = createSignal<DshState>({ kind: 'unknown', reason: '检测中…' });
@@ -58,10 +70,7 @@ export function DshBootstrapSection(props: BootstrapSectionProps): JSX.Element {
     const [lastError, setLastError] = createSignal('');
     const [lastSteps, setLastSteps] = createSignal<string[]>([]);
     const [appPath, setAppPath] = createSignal(props.getAppPath());
-    const [editingPath, setEditingPath] = createSignal(false);
-
-    /** 手输路径时的防抖定时器 */
-    let pathTimer: number | undefined;
+    const [picking, setPicking] = createSignal(false);
 
     const view = createMemo(() => summarizeBootstrap({
         state: state(),
@@ -88,6 +97,8 @@ export function DshBootstrapSection(props: BootstrapSectionProps): JSX.Element {
         if (!options) {
             setState({ kind: 'unknown', reason: '无法定位插件目录（非桌面端或缺少 Node 能力）' });
             setAlive(null);
+            setExe(null);
+            setDrift(null);
             return;
         }
         try {
@@ -215,11 +226,6 @@ export function DshBootstrapSection(props: BootstrapSectionProps): JSX.Element {
         const menu = new Menu('dsh-bootstrap-more');
         menu.addItem({ icon: 'iconRefresh', label: '重新检测', click: () => refresh() });
         menu.addItem({ icon: 'iconCopy', label: '复制诊断信息', click: () => copyDiagnostics() });
-        menu.addItem({
-            icon: 'iconEdit',
-            label: editingPath() ? '收起程序路径' : '指定 DSH 程序…',
-            click: () => setEditingPath(!editingPath()),
-        });
         menu.addSeparator();
         menu.addItem({
             icon: 'iconTrashcan',
@@ -230,7 +236,75 @@ export function DshBootstrapSection(props: BootstrapSectionProps): JSX.Element {
         menu.open({ x: rect.right, y: rect.bottom + 4, isLeft: true });
     };
 
-    const showPathRow = () => view().needsPath || editingPath();
+    /** 这一行展示的程序：用户选的优先，其次自动探测 */
+    const shownPath = (): string => appPath().trim() || exe()?.path || '';
+
+    /**
+     * 这个路径到底能不能用。
+     *
+     * 必须显示出来：手填已经取消，用户选错文件时唯一的反馈入口就是这里
+     * （摘要只会说「未找到 DSH 程序」，而那时 `appPath` 已经非空）。
+     */
+    const verdict = (): string => {
+        if (!shownPath()) return '';
+        const probe = exe();
+        if (!probe?.path) return '找不到这个文件';
+        return probe.verified ? '' : '未确认是 DSH 安装';
+    };
+
+    const hint = (): string => {
+        const platform = hostPlatform();
+        const target = platform === 'darwin'
+            ? 'DeepSeek Harness.app'
+            : platform === 'win32' ? 'DeepSeek Harness.exe' : 'DSH 程序';
+        return `自动探测失败时点「选择程序…」，在系统对话框里选 ${target}`;
+    };
+
+    /** 用系统文件选择器指定程序；选完立刻探测并把结论说清楚 */
+    const choose = async () => {
+        if (running() || picking() || !canBrowse()) return;
+        const options = props.options();
+        if (!options) {
+            showMessage('无法定位插件目录，请在桌面端使用', 3000, 'error');
+            return;
+        }
+
+        setPicking(true);
+        try {
+            const result = await pickAppExecutable({
+                platform: hostPlatform(),
+                defaultPath: dialogStartPath(shownPath(), hostPlatform()),
+            });
+            if (result.kind === 'failed') {
+                showMessage(result.reason, 4000, 'error');
+                return;
+            }
+            if (!result.path) return; // 用户取消：什么都不改
+
+            setAppPath(result.path);
+            props.setAppPath(result.path);
+            refresh();
+
+            // 选择本身不写 profile，但「是不是 DSH 安装」要当场回答，
+            // 否则用户要等到点「接入 DSH」失败才知道选错了
+            const probe = probeExecutable({ ...options, appExecutable: result.path });
+            if (!probe.path) {
+                showMessage('已保存，但找不到这个文件，请重新选择', 5000, 'error');
+            } else if (!probe.verified) {
+                showMessage('已保存，但没在它旁边找到 resources/app.asar —— 可能不是 DSH 安装', 5000, 'info');
+            }
+        } finally {
+            setPicking(false);
+        }
+    };
+
+    /** 回到自动探测：清掉用户选的路径 */
+    const useAutoDetect = () => {
+        if (running()) return;
+        setAppPath('');
+        props.setAppPath('');
+        refresh();
+    };
 
     return (
         <>
@@ -254,40 +328,39 @@ export function DshBootstrapSection(props: BootstrapSectionProps): JSX.Element {
                 </div>
             </Form.Wrap>
 
-            <Show when={showPathRow()}>
-                <Form.Wrap title="DSH 程序" description="自动探测不到时，手动指定 DeepSeek Harness.exe">
-                    <div style={{ display: 'flex', gap: '8px', 'align-items': 'center' }}>
-                        {/*
-                         * 输入用受控写法，但**探测**要防抖：受控写回在真实按键下没问题
-                         * （实测 A→AB→ABC 正常），真正的毛病是曾经每敲一个键就 refresh，
-                         * 一次输入打出 6000+ 次同步 IPC，把渲染进程卡住。
-                         */}
-                        <input
-                            class="b3-text-field"
-                            type="text"
-                            id="dsh-app-path"
-                            placeholder="例如 D:\deepseek-harness\DeepSeek Harness.exe"
-                            style={{ width: '320px' }}
-                            value={appPath() || exe()?.path || ''}
-                            onInput={(event) => {
-                                const value = event.currentTarget.value;
-                                setAppPath(value);
-                                props.setAppPath(value);
-                                // 等用户停手再探测
-                                if (pathTimer !== undefined) window.clearTimeout(pathTimer);
-                                pathTimer = window.setTimeout(() => {
-                                    pathTimer = undefined;
-                                    refresh();
-                                }, PATH_PROBE_DELAY_MS);
-                            }}
-                        />
-                        <Show when={!view().needsPath}>
-                            <button class="b3-button b3-button--text" style={CONTROL_STYLE}
-                                onClick={() => setEditingPath(false)}>收起</button>
-                        </Show>
-                    </div>
-                </Form.Wrap>
-            </Show>
+            {/* 常驻行：路径只读展示，不允许手填（手填 = 用户自己拼绝对路径，
+                macOS 上还得摸到 Contents/MacOS 下面，几乎必然出错） */}
+            <Form.Wrap title="DSH 程序" description={hint()}>
+                <div style={{ display: 'flex', gap: '8px', 'align-items': 'center', 'min-width': '0' }}>
+                    <code
+                        id="dsh-app-path"
+                        class="fn__code"
+                        title={shownPath() || '未指定'}
+                        style={{
+                            'max-width': '300px', overflow: 'hidden', 'text-overflow': 'ellipsis',
+                            'white-space': 'nowrap', 'font-size': '12px',
+                        }}>
+                        {shownPath() || '未指定'}
+                    </code>
+                    <Show when={verdict()}>
+                        <span style={{
+                            'font-size': '12px', 'white-space': 'nowrap',
+                            color: 'var(--b3-theme-warning, #d9a007)',
+                        }}>{verdict()}</span>
+                    </Show>
+                    <button class="b3-button b3-button--outline" style={CONTROL_STYLE}
+                        disabled={running() || picking() || !canBrowse()}
+                        title={canBrowse() ? '用系统文件选择器选择 DSH 程序' : '只有思源桌面端能打开系统文件选择器'}
+                        onClick={() => void choose()}>
+                        {picking() ? '选择中…' : '选择程序…'}
+                    </button>
+                    <Show when={appPath().trim()}>
+                        <button class="b3-button b3-button--text" style={CONTROL_STYLE}
+                            disabled={running()}
+                            onClick={useAutoDetect}>使用自动探测</button>
+                    </Show>
+                </div>
+            </Form.Wrap>
         </>
     );
 }

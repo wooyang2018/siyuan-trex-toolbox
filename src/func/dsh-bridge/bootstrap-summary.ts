@@ -35,8 +35,8 @@ export interface BootstrapSummary {
     summary: string;
     primary: { label: string; mode: PrimaryMode; assumeClosed: boolean };
     alert: string | null;
-    /** 没有可用的 DSH 程序路径，需要露出路径输入行 */
-    needsPath: boolean;
+    /** 没有可用的 DSH 程序（自动探测和用户选择都没有结果），摘要里点明这一点 */
+    missingExecutable: boolean;
 }
 
 export const SUMMARY_SEPARATOR = ' · ';
@@ -85,8 +85,8 @@ const beforeWriteText = (alive: DshLiveness | null): string | null => {
 
 export function summarizeBootstrap(input: SummaryInput): BootstrapSummary {
     const { state, alive, drift, running, blocked, lastError } = input;
-    const needsPath = !hasExecutable(input);
-    const missingExe = needsPath ? '未找到 DSH 程序' : null;
+    const missingExecutable = !hasExecutable(input);
+    const missingExe = missingExecutable ? '未找到 DSH 程序' : null;
 
     let badge: BootstrapSummary['badge'];
     let summary: string;
@@ -142,5 +142,5 @@ export function summarizeBootstrap(input: SummaryInput): BootstrapSummary {
 
     if (running) primary = { ...primary, label: '执行中…' };
 
-    return { badge, summary, primary, alert, needsPath };
+    return { badge, summary, primary, alert, missingExecutable };
 }

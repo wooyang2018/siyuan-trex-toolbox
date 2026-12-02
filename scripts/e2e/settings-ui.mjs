@@ -31,11 +31,11 @@ import {
 } from './page.mjs';
 import { startRpcServer } from './rpc/server.mjs';
 import { scenarioBasics } from './scenarios/basics.mjs';
-import { scenarioMenu, scenarioPathRow } from './scenarios/menu.mjs';
+import { scenarioMenu } from './scenarios/menu.mjs';
 import {
     scenarioAfterRevoke, scenarioRefresh, scenarioRevoke,
 } from './scenarios/revoke.mjs';
-import { scenarioProgramPathInput } from './scenarios/path-input.mjs';
+import { scenarioExecutableRow } from './scenarios/executable.mjs';
 import { scenarioConfirmDialogSafety } from './scenarios/confirm-dialog.mjs';
 import { scenarioRunning } from './scenarios/running.mjs';
 import { scenarioRegisteredOnlyRunning } from './scenarios/registered-only.mjs';
@@ -148,13 +148,12 @@ async function main() {
         await reopenPanel(cdp);
         await scenarioBasics(cdp);
         await scenarioMenu(cdp, { expectUndoDisabled: false });
-        await scenarioPathRow(cdp);
         await scenarioRevoke(cdp, home);
         await scenarioRefresh(cdp);
         await scenarioAfterRevoke(cdp);
 
         // 后面的场景都要重造 home（前面的场景已经把 bundle 撤掉），所以放在截图前
-        await scenarioProgramPathInput(cdp, { bundleSource, work });
+        await scenarioExecutableRow(cdp, { bundleSource, work });
         await scenarioConfirmDialogSafety(cdp, { work });
         await scenarioRunning(cdp, { bundleSource, work });
         await scenarioRegisteredOnlyRunning(cdp, { bundleSource, work });

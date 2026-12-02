@@ -86,7 +86,7 @@ A feature-rich SiYuan Note plugin that integrates various practical tools to enh
 技能全部来自上游 `siyuan-skills`（人工快照，见 [VENDOR.md](dsh-bundle/VENDOR.md)）：`siyuan-markup`、`siyuan-knowledge`、`siyuan-flashcard`。
 
 安装后在 DSH 的「插件」页添加本仓库的 `dsh-bundle` 目录即可，重启会话生效。
-全新机器上也可以反过来：装好本思源插件后，到「AI 侧边栏」设置里点「接入 DSH」（DSH 程序路径会自动探测并显示，探测不到才需要手填），插件会自带 `dsh-bundle` 并调 DSH 自己的安装流程写入 profile（需先退出 DSH）。
+全新机器上也可以反过来：装好本思源插件后，到「AI 侧边栏」设置里点「接入 DSH」（DSH 程序路径会自动探测；探测不到就点「选择程序…」用系统文件选择器选，Windows 选 `DeepSeek Harness.exe`、macOS 选 `DeepSeek Harness.app`），插件会自带 `dsh-bundle` 并调 DSH 自己的安装流程写入 profile（需先退出 DSH）。
 接入后 profile 依赖的是插件复制到 `~/.dsh/local-bundles/` 的副本，**不会随思源插件更新自动变**：插件升级后设置页会把主按钮换成「更新 bundle」，点一下刷新副本、重启 DSH 生效（不需要重跑安装，也不会改动你自己 `link:` 的 checkout）。
 详见 [dsh-bundle/docs/DETAIL.md](dsh-bundle/docs/DETAIL.md)。
 

@@ -51,6 +51,8 @@ export interface BootstrapOptions {
     bridge?: NodeBridge;
     /** 覆盖环境变量（测试） */
     env?: Record<string, string | undefined>;
+    /** 覆盖平台（测试）：macOS 的 `.app` 展开、候选位置都按它走 */
+    platform?: string;
     /** 用户显式跳过「DSH 是否在运行」的判定（面板上的「强制接入」） */
     assumeClosed?: boolean;
     /** 覆盖存活探测（测试）：给地址，回答它还在不在 */
@@ -177,14 +179,45 @@ function resolveHome(bridge: NodeBridge, options: BootstrapOptions): string {
     return bridge.path.join(bridge.os.homedir(), '.dsh');
 }
 
+/** 当前平台；浏览器模式下 `process` 不存在 */
+function platformOf(options?: BootstrapOptions): string {
+    if (options?.platform) return options.platform;
+    try {
+        return typeof process !== 'undefined' ? (process.platform ?? '') : '';
+    } catch {
+        return '';
+    }
+}
+
+/**
+ * 选中项 → 真正能 spawn 的文件。
+ *
+ * 两个来源都会经过这里：文件选择器返回的原始路径、配置文件里早先存下的路径。
+ *   - Windows 的「复制为路径」会带首尾引号，直接拿去 `existsSync` 永远为假；
+ *   - macOS 的文件选择器把 `.app` 当**文件**返回（`treatPackageAsDirectory`
+ *     默认 false），而能执行的是包内的 `Contents/MacOS/<名字>`。
+ */
+export function executableFromSelection(selection: string, platform: string): string {
+    let value = (selection ?? '').trim();
+    const quoted = /^"(.*)"$/.exec(value) ?? /^'(.*)'$/.exec(value);
+    if (quoted) value = quoted[1].trim();
+    value = value.replace(/[\\/]+$/, '');
+    if (platform !== 'darwin' || !/\.app$/i.test(value)) return value;
+
+    const name = value.split(/[\\/]/).pop() ?? '';
+    // 分隔符跟输入保持一致：mac 上恒为 `/`，混着用会让后续字符串比较/日志读起来像 bug
+    const separator = value.includes('\\') && !value.includes('/') ? '\\' : '/';
+    return `${value}${separator}Contents${separator}MacOS${separator}${name.replace(/\.app$/i, '')}`;
+}
+
 /** 候选可执行文件：env → 常见安装位置。不做注册表猜测。 */
 export function candidateExecutables(options: BootstrapOptions): string[] {
-    // 显式指定时唯一生效：用户填了路径就按他填的来，不再回落到默认位置
+    // 显式指定时唯一生效：用户选了路径就按他选的来，不再回落到默认位置
     const explicit = options.appExecutable?.trim();
     if (explicit) return [explicit];
 
     const env = environment(options);
-    const platform = typeof process !== 'undefined' ? process.platform : '';
+    const platform = platformOf(options);
     const out: string[] = [];
     for (const key of ['DSH_NODE_EXECUTABLE', 'DSH_APP_EXECUTABLE']) {
         const value = env[key]?.trim();
@@ -203,13 +236,31 @@ export function candidateExecutables(options: BootstrapOptions): string[] {
         for (const root of roots) out.push(root.endsWith('.exe') ? root : `${root}\\DeepSeek Harness.exe`);
     } else if (platform === 'darwin') {
         out.push('/Applications/DeepSeek Harness.app/Contents/MacOS/DeepSeek Harness');
+        // Electron 应用也可以装在 ~/Applications（用户级安装），同样是常见位置
+        const home = env.HOME?.trim();
+        if (home) out.push(`${home}/Applications/DeepSeek Harness.app/Contents/MacOS/DeepSeek Harness`);
     }
     return [...new Set(out)];
 }
 
-/** 这个可执行文件旁边有没有 `resources/app.asar` —— 有才是真正的 DSH 安装 */
+/**
+ * 这个可执行文件旁边有没有 `resources/app.asar` —— 有才是真正的 DSH 安装。
+ *
+ * 两种布局：Windows/Linux 是 `<exe 所在目录>/resources/app.asar`；macOS 是
+ * `<App>.app/Contents/Resources/app.asar`，而面板拿到的路径已经在
+ * `Contents/MacOS/` 里面（见 {@link executableFromSelection}），所以要回推包根。
+ */
 export function looksLikeDshInstall(bridge: NodeBridge, executable: string): boolean {
     try {
+        const normalized = String(executable).replace(/\\/g, '/');
+        const marker = '/contents/macos/';
+        const at = normalized.toLowerCase().lastIndexOf(marker);
+        if (at > 0) {
+            const root = normalized.slice(0, at);
+            // 打包工具的写法大小写不一（Resources / resources），两种都看
+            return ['Resources', 'resources'].some((dir) =>
+                bridge.fs.existsSync(`${root}/Contents/${dir}/app.asar`));
+        }
         const root = bridge.path.dirname(executable);
         return bridge.fs.existsSync(bridge.path.join(root, 'resources', 'app.asar'));
     } catch {
@@ -232,9 +283,15 @@ export interface ExecutableProbe {
  * 面板要 `verified`/`candidates` 用来显示结论与候选，安装流程只要那个路径 ——
  * 所以只有这一个实现，`resolveExecutable` 取它的 `.path`。两份实现曾经并存，
  * 改了一处忘另一处会让面板显示「已确认」而安装用的却是另一个。
+ *
+ * 候选统一过 {@link executableFromSelection}：手选 / 粘贴 / 配置里存着的 `.app`
+ * 都在这里落到包内的可执行文件，下游（spawn、`looksLikeDshInstall`）只见得到一种形状。
  */
 export function probeExecutable(options: BootstrapOptions): ExecutableProbe {
-    const candidates = candidateExecutables(options);
+    const platform = platformOf(options);
+    const candidates = candidateExecutables(options)
+        .map((candidate) => executableFromSelection(candidate, platform))
+        .filter(Boolean);
     const bridge = resolveBridge(options);
     if (!bridge) return { path: null, verified: false, candidates };
 
