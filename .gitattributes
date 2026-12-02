@@ -1,0 +1,13 @@
+# 行尾：Windows 上 core.autocrlf 会把检出的文本全转成 CRLF，
+# 但 bash / python 脚本在 Linux（远程安装、代理常跑在远端）上遇到 CRLF 会直接
+# 报 `syntax error near unexpected token`。这里把这几个必须保持 LF 的类型钉住。
+*.sh    text eol=lf
+*.py    text eol=lf
+*.mjs   text eol=lf
+*.ts    text eol=lf
+*.tsx   text eol=lf
+*.js    text eol=lf
+
+# 二进制资源不要做行尾转换
+*.png   binary
+*.zip   binary

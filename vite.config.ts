@@ -73,8 +73,11 @@ export default defineConfig({
                     dest: "./",
                 },
                 {
-                    src: "./scripts/dsh-install-helper.mjs",
+                    // 产物里必须叫 dsh-install-helper.mjs：插件的 dshBootstrapOptions()
+                    // 就是按这个名字去 spawn 的，改名会让「接入 DSH」报找不到 helper
+                    src: "./scripts/dsh/install-helper.mjs",
                     dest: "./",
+                    rename: "dsh-install-helper.mjs",
                 },
             ],
         }),
