@@ -5,7 +5,7 @@
  * 浏览器标签页没有 Node，只会显示「无法检测」，测不出真问题。而只套一层 DOM 替身，
  * 又会漏掉 SiYuan 前端真实的菜单生命周期 —— 「状态都对、⋯ 点了没反应」正是这样漏出去的。
  *
- * 做法：本机 Edge 的 headless 模式（CDP）加载**正在运行的思源**，拿到真实的插件实例与
+ * 做法：本机 Chrome 的 headless 模式（CDP）加载**正在运行的思源**，拿到真实的插件实例与
  * 真实的 SiYuan 前端（含它自己的菜单单例与「点外部关菜单」逻辑）；同时把
  * `window.require` 接到一个隔离的**临时 DSH_HOME** 上，所以接入状态是真读文件得出的，
  * 而 `~/.dsh` 与真机 profile 一个字节都不会动。
@@ -18,12 +18,12 @@
  *   pnpm run e2e:ui -- --port 6807
  */
 import { spawn } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { Cdp, pickPageTarget } from './cdp.mjs';
-import { makeDshHome, readManifest, bundled, writeBundleSource, BUNDLE } from './fixtures.mjs';
+import { makeDshHome, readManifest, bundled, writeBundleSource, startFakeDsh, BUNDLE } from './fixtures.mjs';
 import { startRpcServer, spawnLog, resetSpawnLog } from './rpc-server.mjs';
 
 // =====================================================================
@@ -36,15 +36,20 @@ const flag = (name, fallback) => {
     return index >= 0 && argv[index + 1] ? argv[index + 1] : fallback;
 };
 const SY_PORT = flag('port', '6806');
-const DEBUG_PORT = Number(flag('debug-port', '9412'));
+const DEBUG_PORT = Number(flag('debug-port', '0'));
 const KEEP = argv.includes('--keep');
 const OUT_DIR = join(process.cwd(), 'tmp', 'e2e');
 /** 部署目录的上一级；浏览器模式下 siyuan.config.system.dataDir 为空，夹具用它兜底 */
 const PLUGIN_PARENT = flag('data-dir', 'E:\\Document\\SiYuan\\data');
 
-const EDGE_CANDIDATES = [
-    'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe',
-    'C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe',
+/**
+ * 用 Chrome 而不是 Edge：这台机器上 Edge 是日常在用的浏览器，绝不能因为夹具
+ * 去结束它（按进程名 kill 会连用户开着的窗口一起关掉）。Chrome 只由夹具使用。
+ */
+const CHROME_CANDIDATES = [
+    'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
+    'C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe',
+    join(process.env.LOCALAPPDATA ?? '', 'Google', 'Chrome', 'Application', 'chrome.exe'),
 ];
 
 // =====================================================================
@@ -152,7 +157,11 @@ async function openPanel(cdp) {
     await sleep(1400);
 
     const switched = await cdp.eval(`
-        const dialog = Array.from(document.querySelectorAll('.b3-dialog')).pop();
+        const dialog = (() => {
+                            const all = Array.from(document.querySelectorAll('.b3-dialog'));
+                            const visible = all.filter((d) => d.offsetParent !== null && !d.classList.contains('fn__none'));
+                            return visible[visible.length - 1] ?? all[all.length - 1];
+                        })();
         if (!dialog) return 'no-dialog';
         const tab = Array.from(dialog.querySelectorAll('.config__tab-container button'))
             .find((b) => b.textContent.includes('AI 侧边栏'));
@@ -165,7 +174,11 @@ async function openPanel(cdp) {
 }
 
 const panelSnapshot = (cdp) => cdp.eval(`
-    const dialog = Array.from(document.querySelectorAll('.b3-dialog')).pop();
+    // 设置对话框可能因为前面的场景叠了好几层：只取最上面那个「可见」的，
+    // 否则会读到旧对话框的 DOM，得出自相矛盾的结论（描述是 A、按钮是 B）。
+    const dialogs = Array.from(document.querySelectorAll('.b3-dialog'));
+    const dialog = dialogs.filter((d) => d.offsetParent !== null && !d.classList.contains('fn__none')).pop()
+        ?? dialogs.pop();
     if (!dialog) return null;
     const rows = Array.from(dialog.querySelectorAll('.config__item'));
     const more = Array.from(dialog.querySelectorAll('button'))
@@ -350,6 +363,134 @@ async function scenarioRevoke(cdp, home) {
     return { manifest };
 }
 
+/** profile 里实际能解析到的那份 bundle 的版本号 */
+function readInstalledVersion(home) {
+    try {
+        const file = join(home, 'profiles', 'desktop', 'node_modules', BUNDLE, 'package.json');
+        return JSON.parse(readFileSync(file, 'utf8')).version ?? null;
+    } catch {
+        return null;
+    }
+}
+
+/**
+ * 「DSH 正在运行」场景。
+ *
+ * 走的是真实交互顺序，而不是先替用户想好：
+ *   1. 起一个真在监听的 HTTP server，把 origin 写进 DSH 地址记录 →
+ *      存活探测真的发一次 GET 得到 alive；
+ *   2. 状态行必须说「DSH 运行中」（否则用户不知道有东西在拦他）；
+ *   3. 点主按钮 → 被拦下，按钮就地变成「我已退出，继续」，且不多出一行；
+ *   4. 点「我已退出，继续」→ 真的跑到 helper（assumeClosed 生效）。
+ */
+async function scenarioRunning(cdp, { bundleSource, work }) {
+    console.log('\n\x1b[1m▸ DSH 正在运行：被拦、就地换按钮、点继续才执行\x1b[0m');
+
+    const fake = await startFakeDsh();
+    const runningHome = join(work, '.dsh-running');
+    makeDshHome(runningHome, {
+        state: 'drift',
+        bundleSource,
+        // 显式造一个「插件已升级、profile 还是旧版」的状态，
+        // 这样主按钮是「更新 bundle」，才测得到「更新也会被存活判定拦住」
+        installedVersion: '0.9.0',
+        recordUrl: `${fake.origin}/?token=e2e-fake-token`,
+    });
+
+    try {
+        // 换成「DSH 在跑」的环境，然后重开设置面板。
+        // 重开比「点菜单里的重新检测」可靠：面板 mount 时必定重新探测一遍，
+        // 不会读到上一个场景残留的 state。
+        await cdp.eval(`
+            window.process.env.DSH_HOME = ${JSON.stringify(runningHome)};
+            // 用宿主的 dialog 实例关，别靠点按钮猜选择器
+            if (Array.isArray(window.siyuan.dialogs)) {
+                window.siyuan.dialogs.slice().forEach((d) => {
+                    try { d.destroy(); } catch { /* 已经关掉 */ }
+                });
+            }
+            return true;
+        `);
+        await sleep(700);
+        await openPanel(cdp);
+
+        // 探测分两拍：同步的 state/drift 先出，异步存活探测后到
+        let panel = null;
+        for (let attempt = 0; attempt < 12; attempt++) {
+            await sleep(400);
+            panel = await panelSnapshot(cdp);
+            if ((panel?.rows[0]?.desc ?? '').includes('DSH 运行中')) break;
+        }
+
+        let status = panel.rows[0];
+        assert((status?.desc ?? '').includes('DSH 运行中'),
+            '状态行点明 DSH 正在运行', status?.desc);
+        check('摘要同时给出 bundle 版本差异', status?.desc.includes('0.9.0 → 内置 1.0.0'), true);
+        assert(panel.rows.length <= 3, '没有因为「在运行」多出一行',
+            `${panel.rows.length} 行：${panel.rows.map((r) => r.title).join(' | ')}`);
+
+        // 点主按钮：这本该被存活判定拦下（先关掉 ⋯ 菜单，别让它盖住按钮）
+        await cdp.eval('window.siyuan.menus.menu.remove(); return true;');
+        await sleep(200);
+        resetSpawnLog();
+        const primaryLabel = status.buttons.find((b) => !b.disabled && b.label !== '⋯')?.label;
+        assert(Boolean(primaryLabel), '主按钮可点', JSON.stringify(status.buttons));
+        const clicked = await cdp.eval(`
+            const dialog = (() => {
+                            const all = Array.from(document.querySelectorAll('.b3-dialog'));
+                            const visible = all.filter((d) => d.offsetParent !== null && !d.classList.contains('fn__none'));
+                            return visible[visible.length - 1] ?? all[all.length - 1];
+                        })();
+            const label = ${JSON.stringify(primaryLabel)};
+            const button = Array.from(dialog.querySelectorAll('button'))
+                .find((b) => b.textContent.trim() === label && b.textContent.trim() !== '⋯');
+            if (!button) return false;
+            button.click();
+            return true;
+        `);
+        assert(clicked, `点到主按钮「${primaryLabel}」`);
+        await sleep(2500);
+
+        assert(spawnLog.length === 0, '第一次点击被拦下，没有真的动 profile',
+            JSON.stringify(spawnLog.map((c) => c.spec?.op)));
+
+        panel = await panelSnapshot(cdp);
+        status = panel.rows[0];
+        const blockedButton = status.buttons.find((b) => !b.disabled && b.label !== '⋯');
+        check('按钮就地换成「我已退出，继续」', blockedButton?.label, '我已退出，继续');
+        assert(/请先退出|正在运行/.test(status?.desc ?? ''), '状态行给出被拦的原因',
+            status?.desc);
+        assert(panel.rows.length <= 3, '被拦下也没有多出一行',
+            `${panel.rows.length} 行：${panel.rows.map((r) => r.title).join(' | ')}`);
+
+        // 点「我已退出，继续」→ assumeClosed 生效，真的执行
+        const beforeVersion = readManifest(runningHome) && readInstalledVersion(runningHome);
+        resetSpawnLog();
+        await cdp.eval(`
+            const dialog = (() => {
+                            const all = Array.from(document.querySelectorAll('.b3-dialog'));
+                            const visible = all.filter((d) => d.offsetParent !== null && !d.classList.contains('fn__none'));
+                            return visible[visible.length - 1] ?? all[all.length - 1];
+                        })();
+            const button = Array.from(dialog.querySelectorAll('button'))
+                .find((b) => b.textContent.trim() === '我已退出，继续');
+            if (button) button.click();
+            return true;
+        `);
+        await sleep(3000);
+
+        // update 不经过 helper（它只覆盖暂存副本里的文件），所以断言「文件真的换了」
+        const afterVersion = readInstalledVersion(runningHome);
+        check('执行前 profile 里是旧版', beforeVersion, '0.9.0');
+        check('点继续之后 bundle 被真的更新了', afterVersion, '1.0.0');
+
+        const after = await panelSnapshot(cdp);
+        assert(after.rows.length > 0, '执行完面板仍在正常渲染');
+    } finally {
+        await fake.close();
+    }
+}
+
 async function scenarioRefresh(cdp) {
     console.log('\n\x1b[1m▸「重新检测」与「复制诊断信息」点了不出事\x1b[0m');
     await cdp.eval('window.siyuan.menus.menu.remove(); return true;');
@@ -379,17 +520,27 @@ async function scenarioRefresh(cdp) {
 // 主流程
 // =====================================================================
 
-function findEdge() {
-    const found = EDGE_CANDIDATES.find((file) => existsSync(file));
-    if (!found) throw new Error(`找不到 Edge（试过：${EDGE_CANDIDATES.join(' | ')}）`);
+function findChrome() {
+    const found = CHROME_CANDIDATES.find((file) => file && existsSync(file));
+    if (!found) throw new Error(`找不到 Chrome（试过：${CHROME_CANDIDATES.join(' | ')}）`);
     return found;
+}
+
+/** 取一个空闲端口，避免和其它 CDP 实例撞车 */
+async function freePort() {
+    const { createServer } = await import('node:net');
+    const server = createServer();
+    await new Promise((done) => server.listen(0, '127.0.0.1', done));
+    const { port } = server.address();
+    await new Promise((done) => server.close(done));
+    return port;
 }
 
 async function main() {
     mkdirSync(OUT_DIR, { recursive: true });
-    const browserProfile = join(OUT_DIR, 'browser-profile');
-    rmSync(browserProfile, { recursive: true, force: true });
-    mkdirSync(browserProfile, { recursive: true });
+    // 每次运行都要一个全新的 profile 目录：Chrome 会复用同 user-data-dir 的既有实例，
+    // 那样新进程不会再开调试端口（上一次没清干净的残留就会导致这里连不上）。
+    const browserProfile = mkdtempSync(join(OUT_DIR, 'browser-'));
 
     const work = mkdtempSync(join(tmpdir(), 'dsh-ui-e2e-'));
     const home = join(work, '.dsh');
@@ -405,22 +556,24 @@ async function main() {
     });
     console.log(`  RPC ${rpc.port}`);
 
-    const edge = findEdge();
-    console.log(`\n\x1b[1m▸ 启动 headless Edge（CDP ${DEBUG_PORT}）\x1b[0m`);
-    const browser = spawn(edge, [
+    const chrome = findChrome();
+    const debugPort = DEBUG_PORT || await freePort();
+    console.log(`\n\x1b[1m▸ 启动 headless Chrome（CDP ${debugPort}）\x1b[0m`);
+    const browser = spawn(chrome, [
         '--headless=new',
         '--disable-gpu',
-        `--remote-debugging-port=${DEBUG_PORT}`,
-        `--user-data-dir=${browserProfile}`,
+        '--disable-extensions',
         '--no-first-run',
         '--no-default-browser-check',
+        `--remote-debugging-port=${debugPort}`,
+        `--user-data-dir=${browserProfile}`,
         '--window-size=1500,1000',
         `http://127.0.0.1:${SY_PORT}/`,
     ], { stdio: 'ignore' });
 
     let cdp = null;
     try {
-        const target = await pickPageTarget(DEBUG_PORT, { timeoutMs: 45000 });
+        const target = await pickPageTarget(debugPort, { timeoutMs: 45000 });
         cdp = await Cdp.connect(target.webSocketDebuggerUrl);
         const pageErrors = [];
         cdp.onConsole = (type, text) => {
@@ -433,7 +586,11 @@ async function main() {
         await installFixtureEnv(cdp, rpc, home, join(PLUGIN_PARENT, 'plugins', 'siyuan-trex-toolbox'));
         // 环境换完后让面板重新探测一次
         await cdp.eval(`
-            const dialog = Array.from(document.querySelectorAll('.b3-dialog')).pop();
+            const dialog = (() => {
+                            const all = Array.from(document.querySelectorAll('.b3-dialog'));
+                            const visible = all.filter((d) => d.offsetParent !== null && !d.classList.contains('fn__none'));
+                            return visible[visible.length - 1] ?? all[all.length - 1];
+                        })();
             const button = Array.from(dialog.querySelectorAll('button'))
                 .find((b) => b.textContent.trim() === '重新检测');
             if (button) button.click();
@@ -458,6 +615,9 @@ async function main() {
         assert(finalMenu.items.some((item) => item.label.startsWith('撤销接入') && item.disabled),
             '未接入时撤销项是灰的');
 
+        // 最后一个场景要重造 home（前一个场景已把 bundle 撤掉），所以放在截图前
+        await scenarioRunning(cdp, { bundleSource, work });
+
         const shot = join(OUT_DIR, 'panel.png');
         await cdp.screenshot(shot);
         console.log(`\n  截图: ${shot}`);
@@ -468,19 +628,39 @@ async function main() {
         }
     } finally {
         cdp?.close();
-        browser.kill();
+        // 只结束夹具自己启动的那棵树：绝不要按进程名去杀浏览器，
+        // 那会把用户正在用的窗口一起关掉。
+        await killTree(browser);
         await rpc.close();
         if (KEEP) {
             console.log(`\n  临时目录保留: ${work}`);
         } else {
             await sleep(400);
             rmSync(work, { recursive: true, force: true });
-            rmSync(browserProfile, { recursive: true, force: true });
+            // Chrome 的 profile 目录在进程刚被杀时常有句柄未释放，删不掉不算失败
+            try {
+                rmSync(browserProfile, { recursive: true, force: true, maxRetries: 5 });
+            } catch {
+                console.log(`  （浏览器 profile 暂留，可手动删：${browserProfile}）`);
+            }
         }
     }
 
     console.log(`\n\x1b[1mAI 侧边栏设置页: ${checks - failures}/${checks} 通过\x1b[0m`);
     if (failures > 0) process.exitCode = 1;
+}
+
+/** 结束某个子进程及其全部子孙（Chrome 会派生一堆渲染进程） */
+async function killTree(child) {
+    if (!child || child.exitCode !== null) return;
+    try {
+        if (process.platform === 'win32') {
+            spawn('taskkill', ['/PID', String(child.pid), '/T', '/F'], { stdio: 'ignore' });
+        } else {
+            child.kill('SIGKILL');
+        }
+    } catch { /* 已经退出 */ }
+    await new Promise((done) => setTimeout(done, 500));
 }
 
 await main();

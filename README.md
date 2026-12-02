@@ -208,7 +208,7 @@ pnpm run probe:dsh
 pnpm run e2e:ui
 ```
 
-`e2e:ui` 用本机 Edge 的 headless 模式（CDP）加载**正在运行的思源**，拿到真实插件实例并
+`e2e:ui` 用本机 Chrome 的 headless 模式（CDP）加载**正在运行的思源**，拿到真实插件实例并
 用真实鼠标事件点开设置页，断言菜单能不能弹出来、点菜单项有没有效果、撤销是否走确认框
 并把包名交给 pnpm。它把 `window.require` 接到一个临时 DSH 环境上，所以接入状态是真读文件
 得出的，而 `~/.dsh` 与真机 profile 一个字节都不会动；不弹可见窗口、不抢焦点。

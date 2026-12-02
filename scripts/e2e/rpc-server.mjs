@@ -10,6 +10,7 @@
  * 它只记录调用参数并回一个可编排的结果，测试因此能断言「交给 helper 的 spec 对不对」。
  */
 import { createServer } from 'node:http';
+import { get as httpGet } from 'node:http';
 import {
     cpSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync,
     renameSync, rmSync, writeFileSync, copyFileSync,
@@ -21,6 +22,10 @@ const OK = (value) => ({ ok: true, value });
 
 /** 记录子进程调用，供测试断言 */
 export const spawnLog = [];
+
+/** 进行中的异步探测任务（页面侧轮询 /probe 取结果） */
+const probeJobs = new Map();
+let probeJobSeq = 0;
 
 /** 下一次 spawnSync 的结果，测试可以覆盖 */
 let spawnResult = { status: 0, stdout: '{}', stderr: '' };
@@ -61,7 +66,44 @@ const HANDLERS = {
         }
         return { ...spawnResult, error: spawnResult.error ?? undefined };
     },
+    /**
+     * 存活探测：真的发一次 HTTP GET。
+     *
+     * 这一项必须是真网络行为 —— 「DSH 在跑」这个场景的全部意义就是让探测面对一个
+     * 真的在监听的端口，用假结论就白测了。同步 XHR 拿不到异步回调，所以这里在
+     * Node 侧同步等结果（probeHttpAsync 会被 RPC 层 await），页面侧再异步回调。
+     */
+    'http.probe': ([url]) => {
+        // 起一个后台探测，立刻把 jobId 返回；页面侧轮询 /probe 取结论
+        const id = String(++probeJobSeq);
+        const job = { done: false, result: null };
+        probeJobs.set(id, job);
+        probeOnce(url).then((result) => { job.result = result; job.done = true; });
+        return { jobId: id };
+    },
 };
+
+/** 真发一次 GET；只要拿到响应就算 alive */
+function probeOnce(url) {
+    return new Promise((done) => {
+        let settled = false;
+        const finish = (verdict, extra = {}) => {
+            if (settled) return;
+            settled = true;
+            done({ verdict, ...extra });
+        };
+        try {
+            const req = httpGet(url, { timeout: 1500 }, (res) => {
+                try { res?.resume?.(); } catch { /* 不读正文 */ }
+                finish('alive', { status: res?.statusCode ?? 0 });
+            });
+            req?.on?.('timeout', () => { try { req.destroy?.(); } catch { /* ignore */ } finish('unknown'); });
+            req?.on?.('error', (error) => finish(error?.code === 'ECONNREFUSED' ? 'dead' : 'unknown', { code: error?.code }));
+        } catch (error) {
+            finish('unknown', { code: error?.code });
+        }
+    });
+}
 
 const safeParse = (text) => {
     try { return JSON.parse(text); } catch { return text; }
@@ -88,7 +130,7 @@ export async function startRpcServer({ hostDir, pageBuilder, port = 0 }) {
         if (req.method === 'POST' && req.url === '/rpc') {
             let body = '';
             req.on('data', (chunk) => { body += chunk; });
-            req.on('end', () => {
+            req.on('end', async () => {
                 let payload;
                 try { payload = JSON.parse(body || '{}'); } catch { payload = {}; }
                 const handler = HANDLERS[payload.op];
@@ -98,11 +140,29 @@ export async function startRpcServer({ hostDir, pageBuilder, port = 0 }) {
                     return;
                 }
                 try {
-                    res.end(JSON.stringify(OK(handler(payload.args ?? []))));
+                    // handler 可能是异步的（存活探测要真发网络请求）
+                    res.end(JSON.stringify(OK(await handler(payload.args ?? []))));
                 } catch (error) {
                     res.end(JSON.stringify({ ok: false, error: String(error?.message ?? error), code: error?.code }));
                 }
             });
+            return;
+        }
+        // 异步探测的轮询通道：页面侧用 setTimeout 反复来取结果
+        if (req.method === 'GET' && req.url?.startsWith('/probe')) {
+            const jobId = new URL(req.url, 'http://127.0.0.1').searchParams.get('job');
+            res.setHeader('content-type', 'application/json');
+            const job = probeJobs.get(jobId);
+            if (!job) {
+                res.end(JSON.stringify({ ok: false, error: 'unknown job' }));
+                return;
+            }
+            if (!job.done) {
+                res.end(JSON.stringify({ ok: true, value: { pending: true } }));
+                return;
+            }
+            probeJobs.delete(jobId);
+            res.end(JSON.stringify({ ok: true, value: job.result }));
             return;
         }
         res.setHeader('content-type', 'text/html; charset=utf-8');
@@ -168,12 +228,57 @@ function buildRequireSource(port, hostDir) {
         }));
     };
 
+    /**
+     * 回调式 http.get 的替身。
+     *
+     * 面板的 probeHttp 用 http.get(url, opts, cb) + req.on('error'|'timeout')，
+     * 这里照那个形状实现：起一个后台 job，再用 setTimeout 轮询 Node 侧的真实探测结果。
+     * 于是「DSH 在跑」测的是真端口，而不是喂给面板一个假 verdict。
+     */
+    const http = {
+        get(url, options, callback) {
+            const started = window.__e2eProbe(url);
+            const handlers = {};
+            const req = {
+                on(event, fn) { handlers[event] = fn; return req; },
+                destroy() { started.cancelled = true; },
+            };
+            const tick = () => {
+                if (started.cancelled) return;
+                const poll = new XMLHttpRequest();
+                poll.open('GET', 'http://127.0.0.1:${port}/probe?job=' + encodeURIComponent(started.jobId), false);
+                poll.send();
+                let payload;
+                try { payload = JSON.parse(poll.responseText); } catch { payload = { ok: false }; }
+                if (payload.ok && payload.value && payload.value.pending) {
+                    setTimeout(tick, 40);
+                    return;
+                }
+                const result = payload.ok ? payload.value : { verdict: 'unknown' };
+                if (result.verdict === 'alive') {
+                    callback && callback({ resume() {}, statusCode: result.status || 200 });
+                } else if (result.verdict === 'dead') {
+                    handlers.error && handlers.error({ code: 'ECONNREFUSED' });
+                } else {
+                    handlers.timeout ? handlers.timeout() : handlers.error && handlers.error({ code: 'ETIMEDOUT' });
+                }
+            };
+            setTimeout(tick, 40);
+            return req;
+        },
+    };
+
+    window.__e2eProbe = (url) => {
+        const payload = call('http.probe', [url]);
+        return { jobId: payload.jobId, cancelled: false };
+    };
+
     window.__e2eRequire = (id) => {
         if (id === 'fs') return fs;
         if (id === 'path') return path;
         if (id === 'os') return os;
         if (id === 'child_process') return child;
-        if (id === 'http') return undefined;
+        if (id === 'http') return http;
         return undefined;
     };
     window.__e2eHostDir = ${JSON.stringify(hostDir)};

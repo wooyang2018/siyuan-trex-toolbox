@@ -10,7 +10,8 @@
  *   <home>/local-bundles/<包>                插件的暂存副本
  *   <home>/siyuan-web-url.json               地址记录（存活探测的输入）
  */
-import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
 import { join } from 'node:path';
 
 export const BUNDLE = 'siyuan-trex-dsh-bundle';
@@ -51,7 +52,7 @@ function copyBundleInto(target, source) {
  * @param {string|null} options.installedVersion profile 里那份的版本（造 drift 用）
  */
 export function makeDshHome(home, options) {
-    const { state, bundleSource, recordUrl = null, installedVersion = '1.0.0' } = options;
+    const { state, bundleSource, recordUrl = null, installedVersion = '0.9.0' } = options;
     rmSync(home, { recursive: true, force: true });
 
     const profileDir = join(home, 'profiles', PROFILE);
@@ -73,17 +74,24 @@ export function makeDshHome(home, options) {
 
     // 只有真正「能解析到包」时才有 node_modules，这是 installed 与 registered-only 的分界
     if (state === 'installed' || state === 'drift') {
+        const stagedDir = join(home, 'local-bundles', BUNDLE);
         const installedDir = join(profileDir, 'node_modules', BUNDLE);
-        copyBundleInto(installedDir, bundleSource);
+        // 先做暂存副本，再按 pnpm 的真实行为把 node_modules/<包> 链过去。
+        // 用链接而不是两份拷贝：`updateInstalledBundle` 会 realpath 比对两者，
+        // 拷贝会让它以为「依赖指向的不是暂存副本」而拒绝更新。
+        copyBundleInto(stagedDir, bundleSource);
         if (state === 'drift') {
-            // 改内容：版本号 + 多一个文件，指纹必然不同
-            const file = join(installedDir, 'package.json');
+            // 版本号 + 内容都要改：只改内容会出现「1.0.0 → 内置 1.0.0」这种
+            // 看着像 bug、其实是夹具自相矛盾的摘要
+            const file = join(stagedDir, 'package.json');
             const pkg = JSON.parse(readFileSync(file, 'utf8'));
             pkg.version = installedVersion;
             writeFileSync(file, `${JSON.stringify(pkg, null, 2)}\n`, 'utf8');
-            writeFileSync(join(installedDir, 'drifted.js'), 'export const drifted = true;\n', 'utf8');
+            writeFileSync(join(stagedDir, 'drifted.js'), 'export const drifted = true;\n', 'utf8');
         }
-        copyBundleInto(join(home, 'local-bundles', BUNDLE), installedDir);
+        mkdirSync(join(profileDir, 'node_modules'), { recursive: true });
+        rmSync(installedDir, { recursive: true, force: true });
+        symlinkSync(stagedDir, installedDir, 'junction');
     } else if (state === 'registered-only') {
         // 登记了但 node_modules 里没有 → 面板应报「接入不完整」
         rmSync(join(profileDir, 'node_modules'), { recursive: true, force: true });
@@ -106,4 +114,26 @@ export function readManifest(home) {
     try { return JSON.parse(readFileSync(file, 'utf8')); } catch { return null; }
 }
 
+/**
+ * 起一个假装成 DSH 的 HTTP server。
+ * 「DSH 在跑」这件事对面板来说就是「记录里的 origin 还在响应」，所以这里真的
+ * 监听一个端口，让存活探测发出去的真 GET 能拿到响应（200 即可）。用真端口而不是
+ * 喂一个假 verdict，是为了让 `detectLiveness` 的整条路径都被执行。
+ */
+export async function startFakeDsh(port = 0) {
+    const server = createServer((req, res) => {
+        res.statusCode = 200;
+        res.setHeader('content-type', 'text/html; charset=utf-8');
+        res.end('<!doctype html><title>DeepSeek Harness</title>');
+    });
+    await new Promise((done) => server.listen(port, '127.0.0.1', done));
+    const actual = server.address().port;
+    return {
+        port: actual,
+        origin: `http://127.0.0.1:${actual}`,
+        close: () => new Promise((done) => server.close(done)),
+    };
+}
+
+/** profile 里注册的 bundle 列表 */
 export const bundled = (manifest) => manifest?.dsh?.profile?.bundles ?? [];
