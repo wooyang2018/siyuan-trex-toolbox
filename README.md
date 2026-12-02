@@ -148,6 +148,7 @@ siyuan-trex-toolbox/
 │   │   ├── docfile-tools.ts    # 文档工具
 │   │   ├── keymap.ts           # 快捷键
 │   │   ├── dsh-bridge/         # DSH 侧边栏（Dock / 菜单联动 / 拖拽 / 文本注入 / 自动地址）
+│   │   │   └── settings/       #   设置面板拆出的部分（接入区 / 拖拽载荷 / 诊断文本）
 │   │   └── pomodoro/           # 番茄钟（引擎/存储/浮层/统计）
 │   ├── libs/              # 共享组件库
 │   ├── settings/          # 设置界面
@@ -161,14 +162,30 @@ siyuan-trex-toolbox/
 │   ├── VENDOR.md               # 技能快照的来源与人工同步步骤
 │   └── docs/DETAIL.md          # 插件详情页文案
 ├── public/                # 静态资源
-├── scripts/               # 构建脚本
-│   ├── deploy.js               # build → 部署到已装插件目录 → 让思源重载
-│   ├── dsh-install-helper.mjs  # 在 DSH 运行时里执行 profile 安装
-│   └── tests/                  # 单元/端到端测试（node --experimental-strip-types）
+├── scripts/
+│   ├── build/                  # 构建与安装
+│   │   ├── deploy.js           # build → 部署到本机已装插件目录 → 让思源重载
+│   │   ├── make_install.js     # 把 dist/ 复制进思源的插件目录
+│   │   └── utils.js            # 上面两个共用的取目录/拷贝/重载工具
+│   ├── dsh/                    # DSH 接入运行时
+│   │   ├── install-helper.mjs  # 在 DSH 运行时里执行 profile 安装（随产物分发）
+│   │   └── install-probe.mjs   # 用真实 DSH + pnpm 验收接入/撤销
+│   ├── dev/                    # 开发辅助
+│   │   ├── debug-siyuan.mjs    # 命令行探查思源 API（不依赖插件 UI）
+│   │   └── update_version.js   # 改版本号
+│   ├── tools/                  # 运维脚本（无 npm 入口，手工运行）
+│   │   ├── siyuan_proxy.py     # 反向代理，让远程客户端够到本机内核
+│   │   └── remote_install.sh   # 走 HTTP API 把 dist/ 装到远端思源
+│   ├── tests/                  # 纯逻辑单测（node --experimental-strip-types）
+│   └── e2e/                    # 真实宿主端到端（headless Chrome + CDP）
+├── AGENTS.md              # 给自动化协作者的约束与已知坑
 └── plugin.json            # 插件配置
 ```
 
 ### 本地开发
+
+> 用自动化协作者改这个仓库时，先读 [AGENTS.md](AGENTS.md)：里面有提交规范、验证顺序，
+> 以及几条踩过坑才总结出来的约束（夹具不能碰真实配置、不能按进程名杀浏览器等）。
 
 #### 环境要求
 - Node.js 16+
@@ -185,9 +202,6 @@ pnpm run dev
 # 构建生产版本
 pnpm run build
 
-# 创建软链接（Windows）
-pnpm run make-link
-
 # 构建并安装到思源
 pnpm run make-install
 
@@ -198,7 +212,7 @@ pnpm run deploy
 #### 测试
 
 ```bash
-# 纯逻辑与 API 单测（11 个文件，不需要思源开着）
+# 纯逻辑与 API 单测（12 个文件，不需要思源开着）
 pnpm test
 
 # 用真实 DSH 跑一遍接入/撤销（隔离的临时 DSH_HOME，不碰 ~/.dsh）
@@ -215,6 +229,30 @@ pnpm run e2e:ui
 
 改「AI 侧边栏」的接入区时**必须**跑一遍：这一块的 bug（菜单点不开、状态对了但按钮没反应）
 都只在真实宿主的菜单生命周期里才暴露，单测与 DOM 替身都测不出来。
+
+#### 运维脚本
+
+`scripts/tools/` 下两个脚本没有 npm 入口，按需手工运行：
+
+**`siyuan_proxy.py`** —— 零依赖反向代理，把本机内核（`127.0.0.1:6806`）暴露到
+`0.0.0.0:26806`，供远程客户端（如 `siyuan-sisyphus` CLI）在 6806 被防火墙挡住时访问。
+纯标准库、流式转发、带 IP 白名单；`/mcp` 长连接单独放宽了超时。
+
+```bash
+python3 scripts/tools/siyuan_proxy.py                        # 默认只允许白名单 IP
+python3 scripts/tools/siyuan_proxy.py --allow-ip 192.0.2.10  # 指定放行的来源
+python3 scripts/tools/siyuan_proxy.py --allow-ip 0.0.0.0     # 放开（仅靠思源 token 鉴权）
+```
+
+**`remote_install.sh`** —— 把 `dist/` 通过 HTTP API 装到**远端**思源，并热重载插件。
+和 `pnpm run deploy` 不是替代关系：后者在本机复制文件，前者走 `POST /api/file/putFile`。
+
+```bash
+SIYUAN_API=http://192.0.2.10:6806 SIYUAN_TOKEN=<token> \
+  bash scripts/tools/remote_install.sh
+```
+
+需要先 `pnpm build` 产出 `dist/`。脚本会核对入口文件与启用状态，结束前在思源里推一条提示。
 
 #### 同步 DSH 技能
 
