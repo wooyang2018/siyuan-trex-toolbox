@@ -110,6 +110,47 @@ async function waitForSiyuan(cdp) {
 }
 
 /**
+ * 让插件的配置读写落在内存里，绝不碰用户的真实配置。
+ *
+ * 为什么必须做：面板的 `saveConfig` 是插件实例持有的，和 `DSH_HOME` 无关 ——
+ * 夹具改完路径就会写进真实的
+ * `data/storage/petal/siyuan-trex-toolbox/dsh-bridge-config.json`。
+ * 早期版本漏了这一步，真的把用户的 `dshAppPath` 写坏过。
+ */
+async function sandboxPluginStorage(cdp) {
+    const result = await cdp.eval(`
+        const plugin = window.siyuan.ws.app.plugins.find((p) => p.name === 'siyuan-trex-toolbox');
+        if (!plugin) return 'no-plugin';
+        if (plugin.__storageSandboxed) return 'already';
+
+        // 先把现有的写法记下来，退出时还原（同一次会话里不该留下痕迹）
+        plugin.__originalSaveData = plugin.saveData;
+        plugin.__originalLoadData = plugin.loadData;
+
+        const memory = new Map();
+        plugin.saveData = async (name, data) => {
+            memory.set(name, JSON.parse(JSON.stringify(data ?? null)));
+        };
+        plugin.loadData = async (name) => (memory.has(name) ? memory.get(name) : null);
+        plugin.__storageSandboxed = true;
+        return 'ok';
+    `);
+    check('插件配置读写已限制在内存里', result, 'ok');
+}
+
+/** 把插件被换掉的存储方法还原（夹具结束时调用，避免影响同一页面里的其它插件行为） */
+async function restorePluginStorage(cdp) {
+    await cdp.eval(`
+        const plugin = window.siyuan.ws.app.plugins.find((p) => p.name === 'siyuan-trex-toolbox');
+        if (!plugin || !plugin.__storageSandboxed) return true;
+        if (plugin.__originalSaveData) plugin.saveData = plugin.__originalSaveData;
+        if (plugin.__originalLoadData) plugin.loadData = plugin.__originalLoadData;
+        plugin.__storageSandboxed = false;
+        return true;
+    `);
+}
+
+/**
  * 把面板的运行环境换到夹具上。
  *
  * 两个坑（都在真机上验过）：
@@ -598,6 +639,93 @@ async function scenarioConfirmDialogSafety(cdp, { bundleSource, work }) {
 }
 
 /**
+ * 手输 DSH 程序路径。
+ *
+ * 之前每敲一个键就 `refresh()` 一次，实测一次输入打出 **6040 次同步 XHR/IPC**
+ * （探测要读 profile、比指纹），输入明显发卡。现在改成停手 350ms 后探测一次。
+ *
+ * 注意：受控的 `value` 写回在真实按键下没有问题（A→AB→ABC 正常），
+ * 曾经怀疑它打断输入，实测证伪 —— 那是探针自身的 bug，别照着这条去改组件。
+ */
+async function scenarioProgramPathInput(cdp, { bundleSource, work }) {
+    console.log('\n\x1b[1m▸ 手输程序路径：不逐键重跑探测\x1b[0m');
+
+    const pathHome = join(work, '.dsh-path');
+    makeDshHome(pathHome, { state: 'installed', bundleSource, recordUrl: null });
+
+    const panel = await switchHomeAndReopen(cdp, pathHome, { expectText: 'DSH 未运行' });
+    assert(panel, '面板已渲染', 'null');
+
+    if (!panel.hasPathInput) {
+        await cdp.eval('window.siyuan.menus.menu.remove(); return true;');
+        await cdp.clickAt(panel.more.x, panel.more.y);
+        await sleep(400);
+        assert(await clickMenuItem(cdp, '指定 DSH 程序'), '点到「指定 DSH 程序…」');
+        await sleep(500);
+    }
+
+    const selector = 'input[placeholder*="DeepSeek Harness.exe"]';
+    check('页面里只有一个路径输入框',
+        await cdp.eval(`return document.querySelectorAll('${selector}').length;`), 1);
+
+    // 数 RPC 次数：面板的探测最终都落到 window.require 的同步调用上
+    const probeCount = await cdp.eval(`
+        window.__rpcCalls = 0;
+        const original = window.require;
+        window.require = (id) => {
+            const mod = original(id);
+            if (!mod) return mod;
+            const wrapped = {};
+            for (const key of Object.keys(mod)) {
+                wrapped[key] = (...args) => { window.__rpcCalls++; return mod[key](...args); };
+            }
+            return wrapped;
+        };
+        return true;
+    `);
+    assert(probeCount, '装好同步调用计数器');
+
+    const box = await cdp.eval(`
+        const el = document.querySelector('${selector}');
+        const rect = el.getBoundingClientRect();
+        return { x: rect.left + 20, y: rect.top + rect.height / 2 };
+    `);
+    await cdp.clickAt(box.x, box.y);
+    await sleep(150);
+    await cdp.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'a', code: 'KeyA', windowsVirtualKeyCode: 65, modifiers: 2 });
+    await cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'a', code: 'KeyA', windowsVirtualKeyCode: 65, modifiers: 2 });
+
+    // 逐字符输入，每键间隔 < 350ms 的防抖窗口
+    const typed = 'D:\\deepseek-harness\\DeepSeek Harness.exe';
+    for (const ch of typed) {
+        await cdp.send('Input.dispatchKeyEvent', { type: 'char', text: ch });
+        await sleep(20);
+    }
+
+    const duringTyping = await cdp.eval(`return window.__rpcCalls;`);
+    assert(duringTyping < 300, '输入过程中没有逐键跑探测',
+        `${typed.length} 个字符期间共 ${duringTyping} 次同步调用`);
+
+    // 停手后应该补一次
+    await sleep(1800);
+    const afterSettle = await cdp.eval(`return window.__rpcCalls;`);
+    assert(afterSettle > duringTyping, '停手后确实补做了一次探测',
+        `输入中 ${duringTyping} → 停手后 ${afterSettle}`);
+
+    const finalValue = await cdp.eval(`
+        const el = document.querySelector('${selector}');
+        return { value: el.value, focused: document.activeElement === el };
+    `);
+    check('输入的内容完整保留', finalValue.value, typed);
+    assert(finalValue.focused, '输入后输入框仍然聚焦', JSON.stringify(finalValue));
+
+    check('面板重新探测之后值仍然是输入的内容',
+        await cdp.eval(`return document.querySelector('${selector}').value;`), typed);
+
+    assert(await panelSnapshot(cdp), '改完路径后面板仍然可读');
+}
+
+/**
  * 「DSH 正在运行」场景。
  *
  * 走的是真实交互顺序，而不是先替用户想好：
@@ -721,6 +849,10 @@ async function main() {
     // 那样新进程不会再开调试端口（上一次没清干净的残留就会导致这里连不上）。
     const browserProfile = mkdtempSync(join(OUT_DIR, 'browser-'));
 
+    // 用户真实配置的守卫：夹具全程只能呆在临时目录里，收尾时比对这几个文件
+    const realConfig = join(PLUGIN_PARENT, 'storage', 'petal', 'siyuan-trex-toolbox', 'dsh-bridge-config.json');
+    const before = snapshotFile(realConfig);
+
     const work = mkdtempSync(join(tmpdir(), 'dsh-ui-e2e-'));
     const home = join(work, '.dsh');
     const bundleSource = writeBundleSource(join(work, 'plugin-bundle'), { version: '1.0.0' });
@@ -760,6 +892,9 @@ async function main() {
         };
 
         await waitForSiyuan(cdp);
+        // 先隔离插件的配置读写：面板的 saveConfig 与 DSH_HOME 无关，
+        // 不隔离的话夹具会真的改写用户的 dsh-bridge-config.json
+        await sandboxPluginStorage(cdp);
         // openSetting 会重拉配置并冲掉 dataDir，所以顺序必须是：先打开面板，再接管环境
         await openPanel(cdp);
         await installFixtureEnv(cdp, rpc, home, join(PLUGIN_PARENT, 'plugins', 'siyuan-trex-toolbox'));
@@ -795,6 +930,7 @@ async function main() {
             '未接入时撤销项是灰的');
 
         // 后面的场景都要重造 home（前面的场景已经把 bundle 撤掉），所以放在截图前
+        await scenarioProgramPathInput(cdp, { bundleSource, work });
         await scenarioConfirmDialogSafety(cdp, { bundleSource, work });
         await scenarioRunning(cdp, { bundleSource, work });
         await scenarioRegisteredOnlyRunning(cdp, { bundleSource, work });
@@ -808,6 +944,8 @@ async function main() {
             for (const line of [...new Set(pageErrors)].slice(0, 3)) console.log(`    ${line}`);
         }
     } finally {
+        // 先把被换掉的存储方法还原，否则同一页面里后续操作会继续写内存
+        if (cdp) await restorePluginStorage(cdp).catch(() => {});
         cdp?.close();
         // 只结束夹具自己启动的那棵树：绝不要按进程名去杀浏览器，
         // 那会把用户正在用的窗口一起关掉。
@@ -828,7 +966,30 @@ async function main() {
     }
 
     console.log(`\n\x1b[1mAI 侧边栏设置页: ${checks - failures}/${checks} 通过\x1b[0m`);
+
+    // 无论如何都要告诉用户：他的真实配置有没有被动过
+    const after = snapshotFile(realConfig);
+    if (before !== after) {
+        failures++;
+        checks++;
+        console.log(`\n\x1b[31m✗ 用户的真实配置被夹具改动了：${realConfig}\x1b[0m`);
+        console.log(`      之前: ${before}`);
+        console.log(`      之后: ${after}`);
+    } else {
+        checks++;
+        console.log(`  \x1b[32m✓\x1b[0m 用户的真实配置未被触碰`);
+    }
+
     if (failures > 0) process.exitCode = 1;
+}
+
+/** 读文件做快照；文件不存在时返回固定标记 */
+function snapshotFile(file) {
+    try {
+        return readFileSync(file, 'utf8');
+    } catch {
+        return '(missing)';
+    }
 }
 
 /** 结束某个子进程及其全部子孙（Chrome 会派生一堆渲染进程） */
