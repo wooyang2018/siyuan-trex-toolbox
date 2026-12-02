@@ -50,8 +50,39 @@ document 层的「点外部关菜单」处理器，在同一个 tick 里把菜�
    持有，和 `DSH_HOME` 无关 —— 不隔离就会写进真实的
    `data/storage/petal/siyuan-trex-toolbox/dsh-bridge-config.json`。曾经把用户的
    `dshAppPath` 写坏过。
-3. **临时 `DSH_HOME`，收尾比对真实配置。** `settings-ui.mjs` 结尾有守卫：真实配置文件
-   变了就让整个套件失败。这条守卫是第 2 条漏过之后的补丁，不要删。
+3. **临时 `DSH_HOME`，收尾比对真实配置。** `settings-ui.mjs` 的 `finally` 里有守卫：
+   真实配置文件变了就让整个套件失败。这条守卫是第 2 条漏过之后的补丁，不要删。
+
+### 隔离会失效，每次重开面板都要补
+
+**插件的存储沙箱绑在插件实例上，而思源的 UI 重载会换掉那个实例。**
+`pnpm run deploy` 结尾就会 `POST /api/ui/reloadUI` —— 紧接着跑 `e2e:ui`，沙箱指向的是
+已经被丢弃的对象，护栏看着还在、实际已经不生效，写入照样落到用户真实的
+`dsh-bridge-config.json` 上。这个坑真实发生过：一次「先部署再跑 e2e」把
+`dshAppPath` 写成了实测路径。
+
+现在的做法是 `reopenPanel()` 里**无条件重装**一遍沙箱 —— 不能靠 `if (already) return`
+之类的标记短路，因为标记留在旧实例上，查它只会得到「已经隔离过了」的错误结论。
+
+落地时的三条纪律：
+
+- **部署与 e2e 之间隔一次页面就绪。** `reopenPanel()` 会补装沙箱，但那只覆盖面板重开
+  那一步；UI 重载发生在任何时候都会让沙箱失效。最省事的顺序是「先跑 e2e，再部署」，
+  反过来跑的话要等重载完成再开始。
+- **不管怎么跑，看最后那行守卫。** `AI 侧边栏设置页: N/N 通过` 之后一定跟着
+  `用户的真实配置未被触碰`；如果它变成红色并打印了 before/after，说明刚才真的写进去了，
+  按下面的方法回滚，别当没看见。这条守卫是「沙箱失效」唯一可靠的报警，不要删。
+- **守卫必须在 `finally` 里跑。** 它守的是「沙箱失效」这种会让套件假绿的故障，而套件
+  中途抛错恰恰是沙箱最可能已经失效的时刻 —— 在 `main()` 正常返回之后才比对，等于
+  漏掉最该报的那一次。
+
+```powershell
+# 被写脏时手工回滚（dshAppPath 原本应为空 —— 自动探测才是常态）
+$p = 'E:\Document\SiYuan\data\storage\petal\siyuan-trex-toolbox\dsh-bridge-config.json'
+$j = Get-Content $p -Raw | ConvertFrom-Json
+$j.dshAppPath = ''
+($j | ConvertTo-Json -Compress) | Set-Content -NoNewline $p
+```
 
 ## 宿主（SiYuan）的两条实测行为
 

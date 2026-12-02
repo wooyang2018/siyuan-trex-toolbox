@@ -65,6 +65,26 @@ function snapshotFile(file) {
     }
 }
 
+/**
+ * 收尾守卫：夹具跑完之后，用户的真实配置必须一个字节都没变。
+ *
+ * 为什么必须有：存储沙箱可能因思源的 UI 重载而失效（换掉了插件实例），
+ * 那时写入会真的落到用户文件上，而套件本身仍然全绿 —— 这是唯一能报警的地方。
+ * 放在 `finally` 里，中途抛错时也会跑。
+ */
+function checkRealConfig(file, before) {
+    const after = snapshotFile(file);
+    if (before === after) {
+        recordPass('用户的真实配置未被触碰');
+        return;
+    }
+    recordFailure();
+    console.log(`\n\x1b[31m✗ 用户的真实配置被夹具改动了：${file}\x1b[0m`);
+    console.log(`      之前: ${before}`);
+    console.log(`      之后: ${after}`);
+    console.log('      回滚方法见 AGENTS.md「隔离会失效」一节。');
+}
+
 // =====================================================================
 // 主流程
 // =====================================================================
@@ -167,17 +187,9 @@ async function main() {
                 console.log(`  （浏览器 profile 暂留，可手动删：${browserProfile}）`);
             }
         }
-    }
-
-    // 无论如何都要告诉用户：他的真实配置有没有被动过
-    const after = snapshotFile(realConfig);
-    if (before === after) {
-        recordPass('用户的真实配置未被触碰');
-    } else {
-        recordFailure();
-        console.log(`\n\x1b[31m✗ 用户的真实配置被夹具改动了：${realConfig}\x1b[0m`);
-        console.log(`      之前: ${before}`);
-        console.log(`      之后: ${after}`);
+        // 守卫放进 finally：中途抛错时更要报告「配置有没有被改」，
+        // 那正是沙箱可能已经失效的时刻。
+        checkRealConfig(realConfig, before);
     }
 
     const failures = summary('AI 侧边栏设置页');
