@@ -745,7 +745,7 @@ export async function installToDsh(options: BootstrapOptions): Promise<StepResul
         if (liveness.running) {
             return {
                 ok: false,
-                message: `请先退出 DeepSeek Harness 再接入（${liveness.reason}）。确认已退出可勾选「强制接入」`,
+                message: `请先退出 DeepSeek Harness 再接入（${liveness.reason}）。确认已退出可点「我已退出，继续」`,
                 steps,
             };
         }
@@ -841,7 +841,7 @@ export async function uninstallFromDsh(options: BootstrapOptions): Promise<StepR
         if (liveness.running) {
             return {
                 ok: false,
-                message: `请先退出 DeepSeek Harness 再撤销接入（${liveness.reason}）。确认已退出可勾选「强制接入」`,
+                message: `请先退出 DeepSeek Harness 再撤销接入（${liveness.reason}）。确认已退出可点「我已退出，继续」`,
                 steps,
             };
         }

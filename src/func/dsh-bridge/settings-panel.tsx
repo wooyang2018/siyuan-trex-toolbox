@@ -4,12 +4,11 @@
  * 从 `index.tsx` 拆出来，只通过 props 拿运行时依赖（配置对象、持久化函数、
  * DSH 接入所需的路径与探测），不反向 import 模块状态，避免循环依赖。
  *
- * 排版跟随「番茄钟 / WebSocket」两页：一行一个事实或一项配置（左侧标签 + 灰色
- * 说明，右侧一个控件），不自绘带边框的卡片，也不做折叠。没有「地址列表」：
- * 侧栏只连 DSH，地址由 DSH 侧自动落盘。
+ * 排版跟随「番茄钟 / WebSocket」两页的设置行（左侧标签 + 灰色说明，右侧控件），
+ * 不自绘卡片。接入区压成一行状态：细节进「⋯」菜单与「复制诊断信息」。
  */
-import { Show, createSignal, onMount, type JSX } from 'solid-js';
-import { showMessage } from 'siyuan';
+import { Show, createMemo, createSignal, onMount, type JSX } from 'solid-js';
+import { Menu, confirm, showMessage } from 'siyuan';
 
 import Form from '@/libs/components/Form';
 import { SelectInput } from '@/libs/components/Elements';
@@ -31,6 +30,13 @@ import {
     type DshState,
     type ExecutableProbe,
 } from './dsh-bootstrap';
+import {
+    shortenError,
+    summarizeBootstrap,
+    type BadgeTone,
+    type BlockedAction,
+    type PrimaryMode,
+} from './bootstrap-summary';
 
 export interface SettingsPanelProps {
     config: DockConfig;
@@ -123,7 +129,14 @@ const CONTROL_STYLE = {
     padding: '0 10px', height: '26px', 'font-size': '12px', 'min-height': '0',
 } as const;
 
-/** 说明文字走 innerHTML，路径/依赖这类用户可见值要先转义 */
+const TONE_COLOR: Record<BadgeTone, string> = {
+    ok: 'var(--b3-theme-success, #3a9d5d)',
+    warn: 'var(--b3-theme-warning, #d9a007)',
+    muted: 'var(--b3-theme-on-surface-light, #888)',
+    error: 'var(--b3-theme-error)',
+};
+
+/** 说明文字走 innerHTML，用户可见值要先转义 */
 const escapeHtml = (value: string): string =>
     (value ?? '')
         .replace(/&/g, '&amp;')
@@ -131,16 +144,13 @@ const escapeHtml = (value: string): string =>
         .replace(/>/g, '&gt;')
         .replace(/"/g, '&quot;');
 
-type PrimaryMode = 'install' | 'update' | 'uninstall' | 'retry' | 'none';
-
 /**
- * 接入区：一行一个事实，右侧只放该行自己的控件。
+ * 接入区只有一行：状态点 + 一句话 + 主按钮 + 「⋯」。
  *
- * - 状态行：结论 + 状态点 + 主按钮（接入 / 修复接入 / 更新 bundle / 已是最新）。
- * - profile / 进程 / bundle / 程序：只读事实，各自配一个动作（重新检测 / 复制诊断 /
- *   手动指定）。
- * - 错误与被拦不弹窗：出现时就地多一行提示 + 一个「我已退出，继续」。
- * - 撤销是危险动作，单独一行并二次确认。
+ * - 一句话由 `summarizeBootstrap` 给出，只写当前状态相关的事实；
+ * - 失败 / 被 DSH 运行拦下时，同一行说明里多一行红字，不新增行；
+ * - 重新检测、复制诊断信息、指定程序、撤销接入都收进「⋯」菜单；
+ * - 路径输入行只在探测不到程序、或用户从菜单打开时出现。
  */
 function DshBootstrapSection(props: BootstrapSectionProps): JSX.Element {
     const [state, setState] = createSignal<DshState>({ kind: 'unknown', reason: '检测中…' });
@@ -148,116 +158,29 @@ function DshBootstrapSection(props: BootstrapSectionProps): JSX.Element {
     const [exe, setExe] = createSignal<ExecutableProbe | null>(null);
     const [drift, setDrift] = createSignal<BundleDrift | null>(null);
     const [running, setRunning] = createSignal(false);
-    const [blocked, setBlocked] = createSignal<{ message: string; mode: 'install' | 'uninstall' } | null>(null);
-    const [message, setMessage] = createSignal('');
-    const [steps, setSteps] = createSignal<string[]>([]);
+    const [blocked, setBlocked] = createSignal<BlockedAction | null>(null);
+    const [lastError, setLastError] = createSignal('');
+    const [lastSteps, setLastSteps] = createSignal<string[]>([]);
     const [appPath, setAppPath] = createSignal(props.getAppPath());
     const [editingPath, setEditingPath] = createSignal(false);
-    const [confirmRemove, setConfirmRemove] = createSignal(false);
 
-    const endpoint = () => props.endpoint();
+    const view = createMemo(() => summarizeBootstrap({
+        state: state(),
+        alive: alive(),
+        drift: drift(),
+        exe: exe(),
+        appPath: appPath(),
+        running: running(),
+        blocked: blocked(),
+        lastError: lastError(),
+    }));
 
-    const describeEndpoint = (): string => {
-        const current = endpoint();
-        if (current.kind === 'ready') {
-            let host = current.url;
-            try { host = new URL(current.url).host; } catch { /* 保底显示原串 */ }
-            return `${host}（记录于 ${formatStamp(current.writtenAt)}）`;
-        }
-        return current.reason === 'bad-record' ? '记录文件格式不对' : '还没有拿到地址';
-    };
-
-    const profileName = (): string => {
-        const current = state();
-        return 'target' in current ? current.target.profile : '—';
-    };
-
-    const badge = (): { label: string; color: string } => {
-        const current = state();
-        if (current.kind === 'installed') {
-            return drift()?.changed
-                ? { label: '有更新', color: 'var(--b3-theme-warning, #d9a007)' }
-                : { label: '已接入', color: 'var(--b3-theme-success, #3a9d5d)' };
-        }
-        if (current.kind === 'registered-only') return { label: '接入不完整', color: 'var(--b3-theme-warning, #d9a007)' };
-        if (current.kind === 'not-installed') return { label: '未接入', color: 'var(--b3-theme-on-surface, #888)' };
-        return { label: '无法检测', color: 'var(--b3-theme-error)' };
-    };
-
-    /** 状态行的说明：一句话结论 */
-    const statusText = (): string => {
-        const current = state();
-        switch (current.kind) {
-            case 'installed':
-                return drift()?.changed
-                    ? 'bundle 已装好，但插件里有新内容，可以一键更新'
-                    : '已接入，与插件内置的 bundle 一致';
-            case 'registered-only':
-                return 'profile 里登记过了，但 node_modules 解析不到这个包';
-            case 'not-installed':
-                return `目标 profile「${current.target.profile}」还没装`;
-            default:
-                return `无法检测：${current.reason}`;
-        }
-    };
-
-    /** profile 行的说明 */
-    const profileText = (): string => {
-        const current = state();
-        if (current.kind === 'unknown') return '—';
-        const target = `profile「${current.target.profile}」`;
-        return current.status.specifier
-            ? `${target} · 依赖 <code>${escapeHtml(current.status.specifier)}</code>`
-            : `${target} · 没有依赖记录`;
-    };
-
-    /** 进程行的说明 */
-    const livenessText = (): string => {
-        const current = alive();
-        if (!current) return `探测中…（${describeEndpoint()}）`;
-        return `${current.running ? '运行中' : '已退出'} · ${current.reason}`;
-    };
-
-    /** bundle 行的说明 */
-    const bundleText = (): string => {
-        const current = drift();
-        if (!current) return '比对不可用';
-        if (!current.available) return current.reason ?? '无法比对';
-        if (!current.changed) {
-            return `${current.sourceVersion || '—'} · 与插件内置一致（${current.files} 个文件）`;
-        }
-        const from = current.installedVersion ? `profile ${current.installedVersion}` : 'profile 里是旧内容';
-        const to = current.sourceVersion ? `内置 ${current.sourceVersion}` : '插件里有新内容';
-        return `${from} → ${to}`;
-    };
-
-    /** 程序行的说明 */
-    const programText = (): string => {
-        const detected = exe()?.path ?? null;
-        const manual = appPath().trim();
-        const effective = manual || detected || '';
-        if (!effective) return '没有自动探测到，可手动指定';
-        if (manual) return `<code>${escapeHtml(effective)}</code>（手动指定）`;
-        return `<code>${escapeHtml(effective)}</code> · ${exe()?.verified ? '已确认是 DSH 安装' : '未确认是 DSH 安装'}`;
-    };
-
-    const candidatesText = (): string => {
-        const candidates = exe()?.candidates ?? [];
-        return candidates.length
-            ? `探测过：${candidates.map((item) => escapeHtml(item)).join(' ｜ ')}`
-            : '自动探测没有找到候选路径';
-    };
-
-    const primary = (): { label: string; mode: PrimaryMode } => {
-        const current = state();
-        if (current.kind === 'unknown') return { label: '重新检测', mode: 'retry' };
-        if (current.kind === 'not-installed') return { label: '接入 DSH', mode: 'install' };
-        if (current.kind === 'registered-only') return { label: '修复接入', mode: 'install' };
-        const currentDrift = drift();
-        // 比对不了就不能说「已是最新」，否则等于把「没检查」说成「检查过」
-        if (!currentDrift || !currentDrift.available) return { label: '重新检测', mode: 'retry' };
-        if (currentDrift.changed) return { label: '更新 bundle', mode: 'update' };
-        return { label: '已是最新', mode: 'none' };
+    const description = (): string => {
+        const current = view();
+        const summary = escapeHtml(current.summary);
+        return current.alert
+            ? `${summary}<div style="color: var(--b3-theme-error); margin-top: 2px;">${escapeHtml(current.alert)}</div>`
+            : summary;
     };
 
     const refresh = () => {
@@ -299,8 +222,8 @@ function DshBootstrapSection(props: BootstrapSectionProps): JSX.Element {
         }
 
         setBlocked(null);
-        setMessage('');
-        setSteps([]);
+        setLastError('');
+        setLastSteps([]);
         setRunning(true);
         // spawnSync 会阻塞渲染进程：先让「执行中」这一帧画出来
         await new Promise((resolve) => setTimeout(resolve, 60));
@@ -308,7 +231,7 @@ function DshBootstrapSection(props: BootstrapSectionProps): JSX.Element {
         const merged: BootstrapOptions = {
             ...options,
             assumeClosed,
-            onStep: (step) => setSteps((prev) => [...prev, step]),
+            onStep: (step) => setLastSteps((prev) => [...prev, step]),
         };
 
         try {
@@ -317,33 +240,59 @@ function DshBootstrapSection(props: BootstrapSectionProps): JSX.Element {
                     ? updateInstalledBundle(merged)
                     : mode === 'install' ? installToDsh(merged) : uninstallFromDsh(merged)
             );
-            setMessage(result.message);
-            if (!result.ok && /请先退出/.test(result.message)) {
+            if (result.ok) {
+                showMessage(result.message, 5000, 'info');
+            } else if (/请先退出/.test(result.message)) {
+                // 被拦下不算失败：就地换成「我已退出，继续」，不弹错误
                 setBlocked({ message: result.message, mode: mode === 'install' ? 'install' : 'uninstall' });
+            } else {
+                setLastError(result.message);
+                showMessage(shortenError(result.message), 6000, 'error');
             }
-            showMessage(result.message, result.ok ? 5000 : 8000, result.ok ? 'info' : 'error');
         } catch (error) {
-            setMessage(`执行失败：${String(error)}`);
-            showMessage(`执行失败：${String(error)}`, 8000, 'error');
+            setLastError(`执行失败：${String(error)}`);
+            showMessage(`执行失败：${String(error)}`, 6000, 'error');
         } finally {
             setRunning(false);
             refresh();
         }
     };
 
-    const copyDiagnostics = () => {
+    const diagnosticsText = (): string => {
+        const current = state();
+        const endpoint = props.endpoint();
+        const liveness = alive();
+        const bundle = drift();
+        const probe = exe();
         const lines = [
-            `profile: ${profileName()}`,
-            `state: ${state().kind}`,
-            `detail: ${statusText()}`,
-            `dependency: ${profileText()}`,
-            `liveness: ${livenessText()}`,
-            `bundle: ${bundleText()}`,
-            `executable: ${exe()?.path ?? '(未探测到)'}`,
-            ...steps(),
+            `summary: ${view().summary}`,
+            `state: ${current.kind}${current.kind === 'unknown' ? ` (${current.reason})` : ''}`,
         ];
-        const text = lines.join('\n');
-        const writing = navigator.clipboard?.writeText(text);
+        if (current.kind !== 'unknown') {
+            lines.push(
+                `profile: ${current.target.profile} (${current.target.profileDir})`,
+                `dependency: ${current.status.specifier ?? '(none)'}`,
+                `resolved: ${current.status.resolvedDir ?? '(none)'}`,
+                `staged: ${current.target.staged}`,
+            );
+        }
+        lines.push(
+            `endpoint: ${endpoint.kind === 'ready' ? `${endpoint.url} @ ${formatStamp(endpoint.writtenAt)}` : endpoint.reason}`,
+            `liveness: ${liveness ? `${liveness.running ? 'running' : 'stopped'} · ${liveness.reason}` : '(probing)'}`,
+            bundle
+                ? `bundle: available=${bundle.available} changed=${bundle.changed} source=${bundle.sourceVersion || '-'} installed=${bundle.installedVersion || '-'} files=${bundle.files}${bundle.reason ? ` (${bundle.reason})` : ''}`
+                : 'bundle: (unavailable)',
+            `executable: ${appPath().trim() ? `${appPath().trim()} (manual)` : probe?.path ?? '(not found)'}${probe?.verified ? ' · verified' : ''}`,
+            `candidates: ${(probe?.candidates ?? []).join(' | ') || '(none)'}`,
+        );
+        if (blocked()) lines.push(`blocked: ${blocked()!.message}`);
+        if (lastError()) lines.push(`last error: ${lastError()}`);
+        if (lastSteps().length) lines.push(`steps: ${lastSteps().join(' → ')}`);
+        return lines.join('\n');
+    };
+
+    const copyDiagnostics = () => {
+        const writing = navigator.clipboard?.writeText(diagnosticsText());
         if (writing && typeof writing.then === 'function') {
             writing.then(
                 () => showMessage('诊断信息已复制', 2000, 'info'),
@@ -359,97 +308,77 @@ function DshBootstrapSection(props: BootstrapSectionProps): JSX.Element {
         return current.kind === 'installed' || current.kind === 'registered-only';
     };
 
+    const confirmUninstall = () => {
+        const current = state();
+        const profile = current.kind === 'unknown' ? '' : `「${current.target.profile}」`;
+        confirm(
+            '撤销接入 DSH',
+            `从 profile${profile} 移除 ${BUNDLE_PACKAGE} 的依赖与注册，并删除暂存副本。<br>不会改动你自己的 checkout。需要先退出 DeepSeek Harness。`,
+            () => void start('uninstall'),
+        );
+    };
+
+    const openMore = (event: MouseEvent) => {
+        if (running()) return;
+        const rect = (event.currentTarget as HTMLElement).getBoundingClientRect();
+        const menu = new Menu('dsh-bootstrap-more');
+        menu.addItem({ icon: 'iconRefresh', label: '重新检测', click: () => refresh() });
+        menu.addItem({ icon: 'iconCopy', label: '复制诊断信息', click: () => copyDiagnostics() });
+        menu.addItem({
+            icon: 'iconEdit',
+            label: editingPath() ? '收起程序路径' : '指定 DSH 程序…',
+            click: () => setEditingPath(!editingPath()),
+        });
+        menu.addSeparator();
+        menu.addItem({
+            icon: 'iconTrashcan',
+            label: '撤销接入…',
+            disabled: !isInstalled(),
+            click: () => confirmUninstall(),
+        });
+        menu.open({ x: rect.right, y: rect.bottom + 4, isLeft: true });
+    };
+
+    const showPathRow = () => view().needsPath || editingPath();
+
     return (
         <>
-            <Form.Wrap title="接入状态" description={statusText()}>
+            <Form.Wrap title="DSH 接入" description={description()}>
                 <div style={{ display: 'flex', gap: '8px', 'align-items': 'center', 'justify-content': 'flex-end' }}>
-                    <span style={{ color: badge().color, 'white-space': 'nowrap', 'font-size': '12px' }}>
-                        ● {badge().label}
+                    <span style={{ color: TONE_COLOR[view().badge.tone], 'white-space': 'nowrap', 'font-size': '12px' }}>
+                        ● {view().badge.label}
                     </span>
                     <button class="b3-button" style={CONTROL_STYLE}
-                        disabled={running() || primary().mode === 'none'}
-                        onClick={() => void start(primary().mode)}>
-                        {running() ? '执行中…' : primary().label}
+                        disabled={running() || view().primary.mode === 'none'}
+                        onClick={() => void start(view().primary.mode, view().primary.assumeClosed)}>
+                        {view().primary.label}
                     </button>
+                    <button class="b3-button b3-button--outline" style={{ ...CONTROL_STYLE, padding: '0 8px' }}
+                        aria-label="更多" title="更多"
+                        disabled={running()}
+                        onClick={openMore}>⋯</button>
                 </div>
             </Form.Wrap>
 
-            <Form.Wrap title="profile" description={profileText()}>
-                <button class="b3-button b3-button--outline" style={CONTROL_STYLE}
-                    disabled={running()}
-                    onClick={refresh}>重新检测</button>
-            </Form.Wrap>
-
-            <Form.Wrap title="DSH 进程" description={livenessText()}>
-                <button class="b3-button b3-button--outline" style={CONTROL_STYLE}
-                    disabled={running()}
-                    onClick={copyDiagnostics}>复制诊断信息</button>
-            </Form.Wrap>
-
-            <Form.Wrap title="bundle" description={bundleText()} />
-
-            <Form.Wrap title="DSH 程序" description={programText()}>
-                <button class="b3-button b3-button--outline" style={CONTROL_STYLE}
-                    disabled={running()}
-                    onClick={() => setEditingPath(!editingPath())}>{editingPath() ? '收起' : '手动指定'}</button>
-            </Form.Wrap>
-
-            <Show when={editingPath()}>
-                <Form.Wrap title="手动指定路径" description={candidatesText()}>
-                    <Form.Input type="textinput" key="dsh-app-path"
-                        value={appPath() || exe()?.path || ''}
-                        placeholder="例如 D:\deepseek-harness\DeepSeek Harness.exe"
-                        style={{ width: '280px' }} fn_size={false}
-                        changed={(value) => {
-                            setAppPath(value);
-                            props.setAppPath(value);
-                            refresh();
-                        }} />
-                </Form.Wrap>
-            </Show>
-
-            <Show when={blocked()}>
-                <Form.Wrap title="需要确认" description={blocked()!.message}>
-                    <div style={{ display: 'flex', gap: '8px' }}>
-                        <button class="b3-button b3-button--outline" style={CONTROL_STYLE}
-                            onClick={() => {
-                                const mode = blocked()!.mode;
-                                setBlocked(null);
-                                void start(mode, true);
-                            }}>我已退出，继续</button>
-                        <button class="b3-button b3-button--text" style={CONTROL_STYLE}
-                            onClick={() => setBlocked(null)}>知道了</button>
+            <Show when={showPathRow()}>
+                <Form.Wrap title="DSH 程序" description="自动探测不到时，手动指定 DeepSeek Harness.exe">
+                    <div style={{ display: 'flex', gap: '8px', 'align-items': 'center' }}>
+                        <Form.Input type="textinput" key="dsh-app-path"
+                            value={appPath() || exe()?.path || ''}
+                            placeholder="例如 D:\deepseek-harness\DeepSeek Harness.exe"
+                            style={{ width: '320px' }} fn_size={false}
+                            changed={(value) => {
+                                setAppPath(value);
+                                props.setAppPath(value);
+                                refresh();
+                            }} />
+                        <Show when={!view().needsPath}>
+                            <button class="b3-button b3-button--text" style={CONTROL_STYLE}
+                                onClick={() => setEditingPath(false)}>收起</button>
+                        </Show>
                     </div>
                 </Form.Wrap>
             </Show>
-
-            <Show when={message()}>
-                <Form.Wrap title="最近一次操作" description={message()} direction="row">
-                    <Show when={steps().length}>
-                        <div style={{ 'font-family': 'monospace', 'font-size': '11px', opacity: '0.7', 'line-height': '1.7' }}>
-                            {steps().join(' → ')}
-                        </div>
-                    </Show>
-                </Form.Wrap>
-            </Show>
-
-            <Form.Wrap title="撤销接入" description={`从 profile 移除 ${BUNDLE_PACKAGE} 的依赖与注册；不会动你自己的 checkout`}>
-                <Show when={!confirmRemove()}
-                    fallback={
-                        <div style={{ display: 'flex', gap: '8px' }}>
-                            <button class="b3-button b3-button--outline" style={CONTROL_STYLE}
-                                disabled={running()}
-                                onClick={() => { setConfirmRemove(false); void start('uninstall'); }}>确认撤销</button>
-                            <button class="b3-button b3-button--text" style={CONTROL_STYLE}
-                                onClick={() => setConfirmRemove(false)}>取消</button>
-                        </div>
-                    }>
-                    <button class="b3-button b3-button--outline"
-                        style={{ ...CONTROL_STYLE, color: 'var(--b3-theme-error)' }}
-                        disabled={running() || !isInstalled()}
-                        onClick={() => setConfirmRemove(true)}>撤销接入…</button>
-                </Show>
-            </Form.Wrap>
         </>
     );
 }

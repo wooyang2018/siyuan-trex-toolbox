@@ -293,7 +293,7 @@ console.log('\n\x1b[1m▸ 「DSH 是否在运行」：看地址响应，不看�
     check('判断不了 → 保守算在运行', (await detectRunning(unknown.options)).running, true);
     const r4 = await installToDsh(unknown.options);
     check('保守拒绝', r4.ok, false);
-    assert(/强制接入/.test(r4.message), '给出绕过方式');
+    assert(/我已退出，继续/.test(r4.message), '给出绕过方式');
     cleanup(unknown);
 
     const noRecord = makeWorld({ withRecord: false });
