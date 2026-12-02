@@ -209,6 +209,9 @@ function DshBootstrapSection(props: BootstrapSectionProps): JSX.Element {
         detectRunning(options).then(setAlive).catch(() => setAlive(null));
     };
 
+    /** 手输路径时的防抖定时器：输入过程中不要每敲一个键就探测一遍 */
+    let pathTimer: number | undefined;
+
     onMount(refresh);
 
     const start = async (mode: PrimaryMode, assumeClosed = false) => {
@@ -378,15 +381,31 @@ function DshBootstrapSection(props: BootstrapSectionProps): JSX.Element {
             <Show when={showPathRow()}>
                 <Form.Wrap title="DSH 程序" description="自动探测不到时，手动指定 DeepSeek Harness.exe">
                     <div style={{ display: 'flex', gap: '8px', 'align-items': 'center' }}>
-                        <Form.Input type="textinput" key="dsh-app-path"
-                            value={appPath() || exe()?.path || ''}
+                        {/* 不用 Form.Input：它是受控组件，每次 refresh 都会把 value 写回去，
+                            实测会打断输入（光标回跳，拼出 "D:\deD:\deepseek…"）。
+                            这里让输入框自己管理值，只在停手后探测一次。 */}
+                        {/* 受控值 + 防抖探测：受控写回本身在真实按键下没问题
+                            （实测 A→AB→ABC 正常），真正的毛病是「每敲一个键就 refresh」——
+                            一次输入会打出上万次同步 IPC，卡住渲染进程。 */}
+                        <input
+                            class="b3-text-field"
+                            type="text"
+                            id="dsh-app-path"
                             placeholder="例如 D:\deepseek-harness\DeepSeek Harness.exe"
-                            style={{ width: '320px' }} fn_size={false}
-                            changed={(value) => {
+                            style={{ width: '320px' }}
+                            value={appPath() || exe()?.path || ''}
+                            onInput={(event) => {
+                                const value = event.currentTarget.value;
                                 setAppPath(value);
                                 props.setAppPath(value);
-                                refresh();
-                            }} />
+                                // 等用户停手再探测，别在每次按键后跑一遍探测
+                                if (pathTimer !== undefined) window.clearTimeout(pathTimer);
+                                pathTimer = window.setTimeout(() => {
+                                    pathTimer = undefined;
+                                    refresh();
+                                }, 350);
+                            }}
+                        />
                         <Show when={!view().needsPath}>
                             <button class="b3-button b3-button--text" style={CONTROL_STYLE}
                                 onClick={() => setEditingPath(false)}>收起</button>
