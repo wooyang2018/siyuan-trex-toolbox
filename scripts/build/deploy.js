@@ -15,7 +15,7 @@ import { spawnSync } from 'node:child_process';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
 
 const log = (message) => console.log(`\x1B[36m%s\x1B[0m`, message);
 const error = (message) => console.log(`\x1B[31m%s\x1B[0m`, message);
@@ -43,6 +43,6 @@ step('构建', 'pnpm run build');
 // 透传额外参数，例如 --target "<workspace>\data\plugins"
 const forwarded = process.argv.slice(2).map((arg) => `"${arg}"`).join(' ');
 step('部署到思源并重载',
-    `"${process.execPath}" "${join(repoRoot, 'scripts', 'make_install.js')}" --reload ${forwarded}`.trim());
+    `"${process.execPath}" "${join(repoRoot, 'scripts', 'build', 'make_install.js')}" --reload ${forwarded}`.trim());
 
 log('\n>>> deploy 完成');

@@ -4,10 +4,16 @@
 pnpm-lock.yaml
 package.zip
 node_modules
-dev
-dist
-build
-tmp
+
+# 构建产物与本地临时目录：锚在根目录。
+# 不锚的话 `build` / `dev` 会匹配任意层级的同名目录 —— `scripts/build/` 与
+# `scripts/dev/` 就这样被静默忽略了，commit 里看着「文件移动了」，实际一个新路径
+# 都没进仓库（真的发生过）。
+/dev
+/dist
+/build
+/tmp
+
 .aider*
 .env
 package-lock.json
