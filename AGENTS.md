@@ -6,8 +6,7 @@
 ## 提交
 
 Conventional Commits：`type(scope): summary`。`type` 取 `feat` `fix` `docs` `test`
-`chore` `refactor` `perf` `build`；`scope` 用目录/模块名（`dsh-bridge`、`scripts`、`settings`、
-`pomodoro`、`dsh-bundle`）。
+`chore` `refactor` `perf` `build`；`scope` 用目录或模块名。
 
 正文先写**问题**再写改动：原来怎么了、代价是什么、为什么看起来显然的读法是错的。
 只复述 diff 的正文没有价值 —— `git show` 已经有了。
@@ -17,111 +16,102 @@ Conventional Commits：`type(scope): summary`。`type` 取 `feat` `fix` `docs` `
 按成本从低到高，每一步都能独立拦住一类错误：
 
 ```bash
-pnpm test          # 纯逻辑与 API 单测（12 个文件），不需要思源在跑
-pnpm run probe:dsh # 真实 DSH + pnpm 跑一遍接入/撤销，隔离的临时 DSH_HOME
-pnpm run e2e:ui    # 真实宿主 + 真实 DOM，需要思源在跑（默认 127.0.0.1:6806）
+pnpm test          # 纯逻辑与 API 单测，不需要思源在跑
+pnpm run probe:dsh # 真实 DSH + pnpm，跑在隔离的临时 DSH_HOME 上
+pnpm run e2e:ui    # 真实宿主 + 真实 DOM，需要思源在跑
 pnpm build         # 产物检查
 ```
 
-`pnpm typecheck` 不存在（这个仓库没有那条脚本）。用 `npx tsc --noEmit -p .`，但要知道
-它**本来就有 ~119 个无关报错**（`audit-note`、`bq-callout` 等历史模块）——判断标准是
-「我改动的文件没有新增报错」，不是「全绿」。
+类型检查没有对应的 npm 脚本，用 `npx tsc --noEmit -p .`。仓库本来就有一批与当前改动
+无关的历史报错（集中在若干旧模块）：**判断标准是「我改动的文件没有新增报错」，不是
+「全绿」**。先跑一遍记录基线，再动手。
 
 ## 测试分两层，别用错
 
 | 目录 | 形态 | 能证明什么 |
 | --- | --- | --- |
-| `scripts/tests/` | `node --experimental-strip-types`，纯函数与 API | 逻辑正确性；不需要思源 |
-| `scripts/e2e/` | headless Chrome + CDP 驱动**正在运行的思源** | 真实宿主里的交互 |
+| `scripts/tests/` | Node 原生 type stripping，纯函数与 API | 逻辑正确性；不需要思源 |
+| `scripts/e2e/` | 真实浏览器 + CDP 驱动**正在运行的思源** | 真实宿主里的交互 |
 | `scripts/dsh/install-probe.mjs` | 真实 DSH 二进制 + 真实 pnpm | 安装协议端到端 |
 
-**改「AI 侧边栏」接入区必须跑 `e2e:ui`。** 这一块的 bug 只在真实宿主的菜单生命周期里
-才暴露：状态检测全对、按钮有反馈、菜单却从不出现 —— 根因是那次点击继续冒泡到思源
-document 层的「点外部关菜单」处理器，在同一个 tick 里把菜单 remove 了。DOM 替身和
-单测都测不出这件事。
+改「AI 侧边栏」接入区**必须**跑 `e2e:ui`。这一块的故障只在真实宿主的生命周期里显现：
+状态检测全对、按钮有反馈、界面却不动。DOM 替身和单测都看不见它 —— 原因记录在
+`settings/bootstrap-section.tsx` 与 `e2e/page.mjs` 的注释里。
 
-## 夹具的三条铁律
+## 夹具
 
-每条都对应一次真实事故，不要为了省事放宽：
+`scripts/e2e/` 驱动的是**真实思源**，跑起来时它就在用你的数据和配置。三条约束，
+每条都对应一次真实事故：
 
-1. **绝不按进程名杀浏览器。** 曾经用 `Stop-Process msedge` 一次关掉用户 66 个 Edge 窗口。
-   只 `taskkill /PID <自己启动的> /T`，或用 `browser.mjs` 的 `killTree`。
-2. **必须把插件的 `saveData`/`loadData` 换成内存实现。** 面板的 `saveConfig` 由插件实例
-   持有，和 `DSH_HOME` 无关 —— 不隔离就会写进真实的
-   `data/storage/petal/siyuan-trex-toolbox/dsh-bridge-config.json`。曾经把用户的
-   `dshAppPath` 写坏过。
-3. **临时 `DSH_HOME`，收尾比对真实配置。** `settings-ui.mjs` 的 `finally` 里有守卫：
-   真实配置文件变了就让整个套件失败。这条守卫是第 2 条漏过之后的补丁，不要删。
+1. **只结束自己启动的进程。** 按进程名匹配会连用户开着的浏览器一起关掉 ——
+   用 `browser.mjs` 的 `killTree`，它按 PID 结束整棵子树。
+2. **隔离插件的配置读写。** `saveConfig` 挂在插件实例上，和 `DSH_HOME` 无关，
+   不隔离就会写进真实配置文件。隔离要**每次重开面板都重装**：思源的 UI 重载会换掉
+   实例，标记留在旧对象上，查标记只会得到「已经隔离过了」的错误结论。
+3. **守住真实配置。** 套件收尾比对真实配置文件，变了就让整次运行失败。放在
+   `finally` 而不是正常返回之后 —— 中途抛错恰恰是隔离最可能失效的时刻。
 
-### 隔离会失效，每次重开面板都要补
+第 2、3 条是同一个故障的两道防线：隔离正常时守卫不会响；守卫响了说明隔离曾经失效。
+`pnpm run deploy` 结尾会触发 UI 重载，所以**先跑 e2e 再部署**，反过来时等重载完成再开始。
 
-**插件的存储沙箱绑在插件实例上，而思源的 UI 重载会换掉那个实例。**
-`pnpm run deploy` 结尾就会 `POST /api/ui/reloadUI` —— 紧接着跑 `e2e:ui`，沙箱指向的是
-已经被丢弃的对象，护栏看着还在、实际已经不生效，写入照样落到用户真实的
-`dsh-bridge-config.json` 上。这个坑真实发生过：一次「先部署再跑 e2e」把
-`dshAppPath` 写成了实测路径。
+被写脏时的回滚步骤见 README 的「e2e 排错」。
 
-现在的做法是 `reopenPanel()` 里**无条件重装**一遍沙箱 —— 不能靠 `if (already) return`
-之类的标记短路，因为标记留在旧实例上，查它只会得到「已经隔离过了」的错误结论。
+## 宿主（SiYuan）的实测行为
 
-落地时的三条纪律：
+排查菜单问题时先看这两条，省一轮摸黑：
 
-- **部署与 e2e 之间隔一次页面就绪。** `reopenPanel()` 会补装沙箱，但那只覆盖面板重开
-  那一步；UI 重载发生在任何时候都会让沙箱失效。最省事的顺序是「先跑 e2e，再部署」，
-  反过来跑的话要等重载完成再开始。
-- **不管怎么跑，看最后那行守卫。** `AI 侧边栏设置页: N/N 通过` 之后一定跟着
-  `用户的真实配置未被触碰`；如果它变成红色并打印了 before/after，说明刚才真的写进去了，
-  按下面的方法回滚，别当没看见。这条守卫是「沙箱失效」唯一可靠的报警，不要删。
-- **守卫必须在 `finally` 里跑。** 它守的是「沙箱失效」这种会让套件假绿的故障，而套件
-  中途抛错恰恰是沙箱最可能已经失效的时刻 —— 在 `main()` 正常返回之后才比对，等于
-  漏掉最该报的那一次。
+- **弹菜单的触发元素要带 `data-menu="true"` 并 `stopPropagation()`。** 思源在 document
+  层有个「点菜单外部就关菜单」的处理器，只对该属性放行；缺了它，本次点击会紧接着把
+  刚建好的菜单清掉。
+- **再点同一颗按钮是开/关切换**，不是再开一个。写断言时别期望「连点两次还开着」。
 
-```powershell
-# 被写脏时手工回滚（dshAppPath 原本应为空 —— 自动探测才是常态）
-$p = 'E:\Document\SiYuan\data\storage\petal\siyuan-trex-toolbox\dsh-bridge-config.json'
-$j = Get-Content $p -Raw | ConvertFrom-Json
-$j.dshAppPath = ''
-($j | ConvertTo-Json -Compress) | Set-Content -NoNewline $p
-```
+## 仓库结构约定
 
-## 宿主（SiYuan）的两条实测行为
-
-排查菜单相关问题时先看这两条，能省掉一轮：
-
-- **弹菜单的触发元素必须带 `data-menu="true"`**，并且 `stopPropagation()`。思源在
-  document 层有个「点菜单外部就关菜单」的处理器，对这个属性放行。缺了它，本次点击会
-  紧接着把菜单清掉，表现就是「点了没反应」。
-- **再点一次同一颗按钮是开/关切换**，不是再开一个菜单。写断言时不要期望「连点两次还
-  开着」。
+- `scripts/` 按职责分层：`build/`（构建安装）、`dsh/`（DSH 运行时）、`dev/`（开发辅助）、
+  `tools/`（运维）。`tools/` 里的脚本没有 npm 入口、手工运行，不要为它们加
+  `package.json` 脚本。
+- 新加脚本类型时补进 `.gitattributes`。Windows 上 `core.autocrlf` 会把工作区转成 CRLF，
+  而 bash 遇到 CRLF 直接语法错误。
+- `README.md` 是唯一的中文文档。改了目录结构或新增运维脚本，同步它的「项目结构」与
+  「运维脚本」两节。
 
 ## `dsh-bundle/skills/` 是人工快照
 
-上游是 `my-trex-skills` 的 `plugins/siyuan-skills/skills`。**不要在 `dsh-bundle/skills/`
-里直接改技能**，下次同步会静默覆盖。发布前手工 robocopy，然后更新
-[dsh-bundle/VENDOR.md](dsh-bundle/VENDOR.md) 里记录的 commit 与日期。步骤在 README。
+上游是 `my-trex-skills` 的 `siyuan-skills`。**不要在 `dsh-bundle/skills/` 里直接改技能**，
+下次同步会静默覆盖。发布前手工 robocopy 再更新 `dsh-bundle/VENDOR.md` 的记录；步骤在 README。
 
 ## 看起来是死的但其实有用
 
-参考搜索结果找不到引用，删之前先确认：
+引用搜索找不到，删之前先确认：
 
-- `scripts/dsh/install-helper.mjs` —— 没有被任何 JS import。它由 `vite.config.ts` 的
-  staticCopy 复制进产物，产物里叫 `dsh-install-helper.mjs`（`rename` 字段），
-  插件的 `dshBootstrapOptions()` 按这个名字去 spawn。**改名会让「接入 DSH」报找不到 helper。**
-- `dsh-bundle/cordis.patch.yml` —— 三行注入（`siyuan-mcp`、技能提供者、`siyuan-web-url`），
-  不是被 import 的代码。
-- `scripts/tools/siyuan_proxy.py` 的 `/mcp` 分支 —— 长连接不能按普通请求的 timeout 处理。
+- `scripts/dsh/install-helper.mjs` —— 没有任何 JS import 它。它由 `vite.config.ts`
+  复制进产物并改名，插件按改名后的文件名去 spawn。改动文件名会让「接入 DSH」失败。
+- `dsh-bundle/cordis.patch.yml` —— 三行注入，不是被 import 的代码。
+- `scripts/tools/siyuan_proxy.py` 的 `/mcp` 分支 —— 长连接不能按普通请求的超时处理。
 - `scripts/tools/remote_install.sh` 与 `scripts/build/deploy.js` **不是替代关系**：
-  前者走 HTTP API 传到远端思源，后者在本机复制 `dist/`；改一个不影响另一个。
+  一个走 HTTP 传到远端，一个在本机复制；改一个不影响另一个。
 
-## 行尾
+## 这份文件怎么写
 
-`.gitattributes` 钉住了 `*.sh`/`*.py`/`*.mjs`/`*.ts` 为 LF。Windows 上 `core.autocrlf`
-会把工作区转成 CRLF，而 bash 遇到 CRLF 直接 `syntax error near unexpected token` ——
-`remote_install.sh` 就这样在 Linux 上完全跑不起来过。新加脚本类型时记得补进
-`.gitattributes`。
+这是给**改这个仓库的人（和 agent）**的约束清单，不是项目笔记。
 
-## 文档
+只写读代码读不出来的东西：
 
-`README.md` 是唯一的中文文档，功能、目录树、开发步骤都在里面。改了 `scripts/` 的目录
-结构或新增运维脚本，同步更新它的「项目结构」与「运维脚本」小节 —— 那里出现过
-`pnpm run make-link` 这种指向不存在脚本的说明。
+- **为什么**做某个看起来多余的决定（例如守卫为什么要放在 `finally` 里）
+- **权衡**：两个都合理的做法里选了哪个、为什么
+- **哪些看起来是死的、其实是承重的**
+
+不写：
+
+- 能从仓库机械读到的内容 —— 文件清单、配置项内容、函数行为、命令输出
+- 会随普通改动失效的具体数字（报错数、文件数、行号）
+- 事故经过的完整叙述
+
+判断方法：**一条信息如果改了代码就会变假，就不该以「事实」形式写在这里。**
+改成指针（路径 / 命令 / 测试名），让读者去读最新的。
+
+新增一条之前先问：**这是约束，还是在讲故事？** 故事放 commit message ——
+它天然带着时间、上下文和 diff，比在这里复述准确得多。
+
+事故叙述唯一该留下的部分是**结论**（「这么做会连用户浏览器一起关掉」），
+不是过程（关了几个窗口、哪一天）。

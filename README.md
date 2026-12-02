@@ -230,6 +230,28 @@ pnpm run e2e:ui
 改「AI 侧边栏」的接入区时**必须**跑一遍：这一块的 bug（菜单点不开、状态对了但按钮没反应）
 都只在真实宿主的菜单生命周期里才暴露，单测与 DOM 替身都测不出来。
 
+#### e2e 排错
+
+`e2e:ui` 跑完，输出末尾一定跟着一行 `用户的真实配置未被触碰`。这行由套件在 `finally` 里
+比对真实配置文件得出。
+
+**它变红说明夹具的隔离在本次运行中失效过**，写入落到了真实配置上。最常见的原因是刚跑完
+`pnpm run deploy`：部署结尾会触发思源的 UI 重载，换掉插件实例，而隔离是挂在实例上的。
+按下面回滚：
+
+```powershell
+# dshAppPath 原本应为空 —— 自动探测才是常态
+$p = 'E:\Document\SiYuan\data\storage\petal\siyuan-trex-toolbox\dsh-bridge-config.json'
+$j = Get-Content $p -Raw | ConvertFrom-Json
+$j.dshAppPath = ''
+($j | ConvertTo-Json -Compress) | Set-Content -NoNewline $p
+```
+
+避免方法：**先跑 `e2e:ui`，再跑 `deploy`**。顺序反过来时，等重载完成后再开始。
+
+另一个常见失败是 `没有拿到可调试的页面`：通常是上一次运行残留的 headless Chrome 占着
+调试端口。检查有没有残留的 Chrome 进程，清理后重试即可，不是断言写错了。
+
 #### 运维脚本
 
 `scripts/tools/` 下两个脚本没有 npm 入口，按需手工运行：
