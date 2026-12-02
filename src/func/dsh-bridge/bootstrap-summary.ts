@@ -13,7 +13,8 @@ export type BadgeTone = 'ok' | 'warn' | 'muted' | 'error';
 
 export interface BlockedAction {
     message: string;
-    mode: 'install' | 'uninstall';
+    /** 被拦下的是哪个动作：用户点「我已退出，继续」时要原样重跑它 */
+    mode: 'install' | 'update' | 'uninstall';
 }
 
 export interface SummaryInput {
@@ -91,7 +92,8 @@ export function summarizeBootstrap(input: SummaryInput): BootstrapSummary {
                 const from = drift.installedVersion || '旧版';
                 const to = drift.sourceVersion || '新版';
                 badge = { label: '有更新', tone: 'warn' };
-                summary = join([`bundle 有更新（profile ${from} → 内置 ${to}）`, '更新后重启 DSH 生效', missingExe]);
+                // DSH 在跑就必须先说清楚：更新会被拦，不然用户点下去才被告知「请先退出」
+                summary = join([`bundle 有更新（profile ${from} → 内置 ${to}）`, missingExe ?? runningText(alive)]);
                 primary = { label: '更新 bundle', mode: 'update', assumeClosed: false };
             } else {
                 badge = { label: '已接入', tone: 'ok' };

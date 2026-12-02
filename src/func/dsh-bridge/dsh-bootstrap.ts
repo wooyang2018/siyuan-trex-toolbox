@@ -459,12 +459,13 @@ export function detectBundleDrift(options: BootstrapOptions): BundleDrift {
  * 只对「依赖指向我们自己的暂存目录」生效：如果依赖是用户自己 checkout 的
  * `link:`，那份代码归他管，不能替他去改。
  */
-export function updateInstalledBundle(options: BootstrapOptions): StepResult {
+export async function updateInstalledBundle(options: BootstrapOptions): Promise<StepResult> {
     const steps: string[] = [];
     const record = stepRecorder(steps, options);
     const bridge = resolveBridge(options);
     const resolved = resolveTarget(options);
     if (!bridge || 'reason' in resolved) return { ok: false, message: '无法定位 profile', steps };
+    const { target } = resolved;
 
     const state = detectState(options);
     if (state.kind !== 'installed' || !state.status.resolvedDir) {
@@ -492,6 +493,22 @@ export function updateInstalledBundle(options: BootstrapOptions): StepResult {
 
     if (!bridge.fs.existsSync(options.bundleSource)) {
         return { ok: false, message: `插件自带的 bundle 不存在：${options.bundleSource}`, steps };
+    }
+
+    // 更新会覆盖 profile 正在加载的那份文件：DSH 在跑时必须先拦住，
+    // 否则要么被 Windows 文件锁挡住、要么让它读到半份代码。
+    if (options.assumeClosed) {
+        record('skip-liveness → 用户确认已退出');
+    } else {
+        const liveness = await detectLiveness(options, target, resolveHome(bridge, options));
+        if (liveness.running) {
+            return {
+                ok: false,
+                message: `请先退出 DeepSeek Harness 再更新 bundle（${liveness.reason}）。确认已退出可点「我已退出，继续」`,
+                steps,
+            };
+        }
+        record(`not-running → ${liveness.reason}`);
     }
 
     try {

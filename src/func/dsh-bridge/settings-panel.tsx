@@ -243,8 +243,10 @@ function DshBootstrapSection(props: BootstrapSectionProps): JSX.Element {
             if (result.ok) {
                 showMessage(result.message, 5000, 'info');
             } else if (/请先退出/.test(result.message)) {
-                // 被拦下不算失败：就地换成「我已退出，继续」，不弹错误
-                setBlocked({ message: result.message, mode: mode === 'install' ? 'install' : 'uninstall' });
+                // 被拦下不算失败：就地换成「我已退出，继续」，不弹错误。
+                // mode 必须原样带回 —— 早期这里写成「不是 install 就按 uninstall」，
+                // 于是「更新 bundle」被拦后点「继续」会去撤销接入。
+                setBlocked({ message: result.message, mode });
             } else {
                 setLastError(result.message);
                 showMessage(shortenError(result.message), 6000, 'error');

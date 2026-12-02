@@ -91,6 +91,14 @@ console.log('\n\x1b[1m▸ 被拦下 / 失败 / 执行中\x1b[0m');
     check('主按钮换成继续', v.primary, { label: '我已退出，继续', mode: 'uninstall', assumeClosed: true });
     check('提示带地址', v.alert, 'DSH 正在运行（127.0.0.1:2449），请先退出再继续');
 
+    // 回归：被拦下的动作要原样带回，不能被归成「非安装即撤销」。
+    // 之前 update 被拦后点「继续」会去撤销接入。
+    for (const mode of ['install', 'update', 'uninstall'] as const) {
+        const kept = summarizeBootstrap(base({ blocked: { message: msg, mode } }));
+        check(`被拦下的 ${mode} 会原样重跑`, kept.primary.mode, mode);
+        check(`被拦下的 ${mode} 一律要求确认已退出`, kept.primary.assumeClosed, true);
+    }
+
     const log = 'DSH 卸载失败：remove 失败（DSH 退出码 1）：xt, dsh-notify-me, dsh-redline Command failed with exit code 1: pnpm remove "C:\\Users\\x\\.dsh\\local-bundles\\b" diagnostics: C:\\Users\\x\\pnpm.log';
     const failed = summarizeBootstrap(base({ lastError: log }));
     check('失败提示只留第一句 + 退出码', failed.alert, 'DSH 卸载失败（退出码 1）');

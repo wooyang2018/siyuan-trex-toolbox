@@ -361,10 +361,34 @@ console.log('\n\x1b[1m▸ bundle 漂移：比内容指纹，不比 mtime\x1b[0m'
     writeFileSync(join(world.bundleSource, 'index.js'), '// v2\n', 'utf8');
     check('源变了就算有更新', detectBundleDrift(world.options).changed, true);
 
-    const updated = updateInstalledBundle(world.options);
+    // update 现在也走存活判定（DSH 在跑时不许覆盖它正在加载的文件），因此是 async
+    const updated = await updateInstalledBundle(world.options);
     check('一键更新成功', updated.ok, true);
     check('更新后重新一致', detectBundleDrift(world.options).changed, false);
     check('暂存副本内容已刷新',
+        readFileSync(join(world.home, 'local-bundles', BUNDLE_PACKAGE, 'index.js'), 'utf8'), '// v2\n');
+    cleanup(world);
+}
+
+// ── 更新也会被「DSH 在跑」拦住 ──
+console.log('\n\x1b[1m▸ 更新：DSH 在跑时必须先拦住\x1b[0m');
+{
+    const world = makeWorld({ dshRegisters: true, probe: async () => 'alive' });
+    writeFileSync(join(world.bundleSource, 'index.js'), '// v1\n', 'utf8');
+    await installToDsh({ ...world.options, assumeClosed: true });
+
+    writeFileSync(join(world.bundleSource, 'index.js'), '// v2\n', 'utf8');
+    check('确实有更新', detectBundleDrift(world.options).changed, true);
+
+    const blocked = await updateInstalledBundle(world.options);
+    check('DSH 在跑时更新被拒绝', blocked.ok, false);
+    check('给出可操作的下一步', /请先退出/.test(blocked.message), true);
+    check('暂存副本没被动过',
+        readFileSync(join(world.home, 'local-bundles', BUNDLE_PACKAGE, 'index.js'), 'utf8'), '// v1\n');
+
+    const forced = await updateInstalledBundle({ ...world.options, assumeClosed: true });
+    check('用户确认已退出后可以更新', forced.ok, true);
+    check('内容真的刷新了',
         readFileSync(join(world.home, 'local-bundles', BUNDLE_PACKAGE, 'index.js'), 'utf8'), '// v2\n');
     cleanup(world);
 }
