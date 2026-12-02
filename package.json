@@ -19,6 +19,7 @@
     "make-install:srcmap": "pnpm run build:srcmap && node scripts/make_install.js",
     "deploy": "node scripts/deploy.js",
     "probe:dsh": "node scripts/dsh-install-probe.mjs",
+    "e2e:ui": "node scripts/e2e/settings-ui.mjs",
     "test": "node scripts/tests/run-all.mjs"
   },
   "devDependencies": {

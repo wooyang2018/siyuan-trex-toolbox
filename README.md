@@ -195,6 +195,27 @@ pnpm run make-install
 pnpm run deploy
 ```
 
+#### 测试
+
+```bash
+# 纯逻辑与 API 单测（11 个文件，不需要思源开着）
+pnpm test
+
+# 用真实 DSH 跑一遍接入/撤销（隔离的临时 DSH_HOME，不碰 ~/.dsh）
+pnpm run probe:dsh
+
+# 「AI 侧边栏」设置页的端到端验收（需要思源在跑，默认 127.0.0.1:6806）
+pnpm run e2e:ui
+```
+
+`e2e:ui` 用本机 Edge 的 headless 模式（CDP）加载**正在运行的思源**，拿到真实插件实例并
+用真实鼠标事件点开设置页，断言菜单能不能弹出来、点菜单项有没有效果、撤销是否走确认框
+并把包名交给 pnpm。它把 `window.require` 接到一个临时 DSH 环境上，所以接入状态是真读文件
+得出的，而 `~/.dsh` 与真机 profile 一个字节都不会动；不弹可见窗口、不抢焦点。
+
+改「AI 侧边栏」的接入区时**必须**跑一遍：这一块的 bug（菜单点不开、状态对了但按钮没反应）
+都只在真实宿主的菜单生命周期里才暴露，单测与 DOM 替身都测不出来。
+
 #### 同步 DSH 技能
 
 `dsh-bundle/skills/` 是 `my-trex-skills` 仓库中思源技能的快照，随插件一起分发。

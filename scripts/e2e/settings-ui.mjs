@@ -1,0 +1,486 @@
+/**
+ * 「AI 侧边栏」设置页的端到端验收。
+ *
+ * 为什么不在浏览器里点着测：面板靠 `window.require('fs'…)` 判断接入状态，普通
+ * 浏览器标签页没有 Node，只会显示「无法检测」，测不出真问题。而只套一层 DOM 替身，
+ * 又会漏掉 SiYuan 前端真实的菜单生命周期 —— 「状态都对、⋯ 点了没反应」正是这样漏出去的。
+ *
+ * 做法：本机 Edge 的 headless 模式（CDP）加载**正在运行的思源**，拿到真实的插件实例与
+ * 真实的 SiYuan 前端（含它自己的菜单单例与「点外部关菜单」逻辑）；同时把
+ * `window.require` 接到一个隔离的**临时 DSH_HOME** 上，所以接入状态是真读文件得出的，
+ * 而 `~/.dsh` 与真机 profile 一个字节都不会动。
+ *
+ * 不弹可见窗口、不抢焦点、不用 computer use。
+ *
+ * 用法：
+ *   pnpm run e2e:ui                     默认连 127.0.0.1:6806
+ *   pnpm run e2e:ui -- --keep           保留截图与临时目录
+ *   pnpm run e2e:ui -- --port 6807
+ */
+import { spawn } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+import { Cdp, pickPageTarget } from './cdp.mjs';
+import { makeDshHome, readManifest, bundled, writeBundleSource, BUNDLE } from './fixtures.mjs';
+import { startRpcServer, spawnLog, resetSpawnLog } from './rpc-server.mjs';
+
+// =====================================================================
+// 参数
+// =====================================================================
+
+const argv = process.argv.slice(2);
+const flag = (name, fallback) => {
+    const index = argv.indexOf(`--${name}`);
+    return index >= 0 && argv[index + 1] ? argv[index + 1] : fallback;
+};
+const SY_PORT = flag('port', '6806');
+const DEBUG_PORT = Number(flag('debug-port', '9412'));
+const KEEP = argv.includes('--keep');
+const OUT_DIR = join(process.cwd(), 'tmp', 'e2e');
+/** 部署目录的上一级；浏览器模式下 siyuan.config.system.dataDir 为空，夹具用它兜底 */
+const PLUGIN_PARENT = flag('data-dir', 'E:\\Document\\SiYuan\\data');
+
+const EDGE_CANDIDATES = [
+    'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe',
+    'C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe',
+];
+
+// =====================================================================
+// 断言
+// =====================================================================
+
+let checks = 0;
+let failures = 0;
+const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
+
+function check(label, actual, expected) {
+    checks++;
+    if (JSON.stringify(actual) === JSON.stringify(expected)) {
+        console.log(`  \x1b[32m✓\x1b[0m ${label}`);
+        return true;
+    }
+    failures++;
+    console.log(`  \x1b[31m✗ ${label}\x1b[0m`);
+    console.log(`      期望: ${JSON.stringify(expected)}`);
+    console.log(`      实际: ${JSON.stringify(actual)}`);
+    return false;
+}
+
+function assert(condition, label, detail) {
+    checks++;
+    if (condition) {
+        console.log(`  \x1b[32m✓\x1b[0m ${label}`);
+        return true;
+    }
+    failures++;
+    console.log(`  \x1b[31m✗ ${label}\x1b[0m`);
+    if (detail !== undefined) console.log(`      ${detail}`);
+    return false;
+}
+
+// =====================================================================
+// 页面侧操作
+// =====================================================================
+
+/** 轮询直到页面里出现插件实例 */
+async function waitForSiyuan(cdp) {
+    for (let attempt = 0; attempt < 160; attempt++) {
+        const ready = await cdp.eval(`
+            const app = window.siyuan && window.siyuan.ws && window.siyuan.ws.app;
+            return !!(app && Array.isArray(app.plugins) && document.querySelector('.layout__center'));
+        `);
+        if (ready) {
+            const names = await cdp.eval(`
+                return (window.siyuan.ws.app.plugins || []).map((p) => p.name);
+            `);
+            assert(names.includes('siyuan-trex-toolbox'), '思源里已加载霸王龙工具箱',
+                `已加载：${names.join(', ')}`);
+            return;
+        }
+        await sleep(250);
+    }
+    throw new Error('思源前端 40 秒内没就绪（端口对吗？是否已打开工作空间？）');
+}
+
+/**
+ * 把面板的运行环境换到夹具上。
+ *
+ * 两个坑（都在真机上验过）：
+ *   - 页面在思源的 origin 上，RPC 在另一个端口 → 同步 XHR 必须走「简单请求」；
+ *   - `openSetting()` 会重新拉一次配置，把 `siyuan.config.system.dataDir` 冲成空串。
+ *     所以必须在**打开面板之后**再写 dataDir，否则面板拿到的还是空值。
+ */
+async function installFixtureEnv(cdp, rpc, home, pluginDir) {
+    // requireFactorySource 是一段立即执行的函数表达式，本身不返回值；
+    // eval 会把它包进函数体，所以这里补一个 return 才有结果可断言。
+    const installed = await cdp.eval(`
+        ${rpc.requireFactorySource}
+        return typeof window.__e2eRequire === 'function';
+    `);
+    assert(installed, '注入 RPC 版 window.require');
+
+    const wired = await cdp.eval(`
+        window.__realRequire = window.require;
+        window.require = window.__e2eRequire;
+        if (!window.process) window.process = { platform: 'win32', env: {} };
+        if (!window.process.env) window.process.env = {};
+        window.process.env.DSH_HOME = ${JSON.stringify(home)};
+        window.siyuan.config.system.dataDir = ${JSON.stringify(PLUGIN_PARENT)};
+        const fs = window.require('fs');
+        const path = window.require('path');
+        const dir = path.join(window.siyuan.config.system.dataDir, 'plugins', 'siyuan-trex-toolbox');
+        return { dir, hasBundle: fs.existsSync(path.join(dir, 'dsh-bundle')) };
+    `);
+    if (wired?.dir !== pluginDir) {
+        throw new Error(`夹具没能把 dataDir 指到部署目录：${JSON.stringify(wired)}`);
+    }
+    assert(wired.hasBundle, '插件目录里有自带的 dsh-bundle', JSON.stringify(wired));
+    check('window.require 与 dataDir 已换成夹具环境', true, true);
+}
+
+/** 打开设置并切到「AI 侧边栏」，再把面板重新挂一次以读到新环境 */
+async function openPanel(cdp) {
+    const opened = await cdp.eval(`
+        const plugin = window.siyuan.ws.app.plugins.find((p) => p.name === 'siyuan-trex-toolbox');
+        if (!plugin || typeof plugin.openSetting !== 'function') return 'no-openSetting';
+        plugin.openSetting();
+        return 'ok';
+    `);
+    check('调用插件的 openSetting 打开设置', opened, 'ok');
+    await sleep(1400);
+
+    const switched = await cdp.eval(`
+        const dialog = Array.from(document.querySelectorAll('.b3-dialog')).pop();
+        if (!dialog) return 'no-dialog';
+        const tab = Array.from(dialog.querySelectorAll('.config__tab-container button'))
+            .find((b) => b.textContent.includes('AI 侧边栏'));
+        if (!tab) return 'no-tab';
+        tab.click();
+        return 'ok';
+    `);
+    check('切到「AI 侧边栏」', switched, 'ok');
+    await sleep(700);
+}
+
+const panelSnapshot = (cdp) => cdp.eval(`
+    const dialog = Array.from(document.querySelectorAll('.b3-dialog')).pop();
+    if (!dialog) return null;
+    const rows = Array.from(dialog.querySelectorAll('.config__item'));
+    const more = Array.from(dialog.querySelectorAll('button'))
+        .filter((b) => !b.closest('.config__tab-container nav'))
+        .find((b) => b.textContent.trim() === '⋯');
+    const rect = more ? more.getBoundingClientRect() : null;
+    return {
+        rows: rows.map((row) => ({
+            title: (row.querySelector('.b3-label__text')?.previousElementSibling?.textContent || '').trim(),
+            desc: (row.querySelector('.b3-label__text')?.textContent || '').trim(),
+            badge: (row.querySelector('span[style*="white-space"]')?.textContent || '').trim(),
+            buttons: Array.from(row.querySelectorAll('button')).map((b) => ({
+                label: b.textContent.trim(),
+                disabled: b.hasAttribute('disabled'),
+            })),
+        })),
+        more: rect ? {
+            x: rect.left + rect.width / 2,
+            y: rect.top + rect.height / 2,
+            w: Math.round(rect.width),
+            h: Math.round(rect.height),
+            dataMenu: more.getAttribute('data-menu'),
+        } : null,
+        hasPathInput: !!dialog.querySelector('input[placeholder*="DeepSeek Harness.exe"]'),
+    };
+`);
+
+const menuSnapshot = (cdp) => cdp.eval(`
+    const menu = window.siyuan.menus.menu;
+    const el = menu.element;
+    const rect = el.getBoundingClientRect();
+    return {
+        visible: !el.classList.contains('fn__none'),
+        dataName: el.getAttribute('data-name'),
+        width: Math.round(rect.width),
+        height: Math.round(rect.height),
+        items: Array.from(el.querySelectorAll('.b3-menu__item'))
+            .map((item) => ({
+                label: (item.querySelector('.b3-menu__label')?.textContent || '').trim(),
+                separator: item.classList.contains('b3-menu__separator'),
+                disabled: item.hasAttribute('disabled'),
+            }))
+            .filter((item) => item.label || item.separator),
+    };
+`);
+
+// =====================================================================
+// 场景
+// =====================================================================
+
+async function scenarioBasics(cdp) {
+    console.log('\n\x1b[1m▸ 面板结构与状态行\x1b[0m');
+    const panel = await panelSnapshot(cdp);
+    assert(panel, '设置对话框已渲染');
+
+    assert(panel.rows.length <= 3, '接入区没有回到「一行一个事实」',
+        `实际 ${panel.rows.length} 行：${panel.rows.map((r) => r.title).join(' | ')}`);
+
+    const status = panel.rows[0];
+    assert(status?.title === 'DSH 接入', '首行是「DSH 接入」', status?.title);
+    assert(!/link:|node_modules|个文件/.test(status?.desc ?? ''),
+        '状态行不堆依赖串 / 路径 / 文件数', status?.desc);
+    assert((status?.desc ?? '').split('·').length <= 4, '状态行不超过三段',
+        status?.desc);
+
+    assert(panel.more && panel.more.w > 0 && panel.more.h > 0,
+        '⋯ 按钮有实际尺寸（菜单定位的前提）', JSON.stringify(panel.more));
+    check('⋯ 带宿主豁免标记 data-menu', panel.more?.dataMenu, 'true');
+    return panel;
+}
+
+async function scenarioMenu(cdp, { expectUndoDisabled }) {
+    console.log('\n\x1b[1m▸ 点 ⋯：菜单必须真的出现\x1b[0m');
+    await cdp.eval('window.siyuan.menus.menu.remove(); return true;');
+    const panel = await panelSnapshot(cdp);
+    await cdp.clickAt(panel.more.x, panel.more.y);
+    await sleep(650);
+
+    const menu = await menuSnapshot(cdp);
+    assert(menu.visible, '点 ⋯ 之后菜单是可见的（这是本次修的 bug）', JSON.stringify(menu));
+    assert(menu.width > 0 && menu.height > 0, '菜单有实际尺寸',
+        `${menu.width}x${menu.height}`);
+    check('菜单 data-name', menu.dataName, 'dsh-bootstrap-more');
+
+    const labels = menu.items.filter((item) => !item.separator).map((item) => item.label);
+    for (const wanted of ['重新检测', '复制诊断信息', '撤销接入…']) {
+        assert(labels.includes(wanted), `菜单里有「${wanted}」`, labels.join(' | '));
+    }
+    // 路径行已展开时这一项会变成「收起程序路径」，两种文案都算正确
+    assert(labels.some((label) => /^(指定 DSH 程序|收起程序路径)/.test(label)),
+        '菜单里有指定/收起程序路径', labels.join(' | '));
+
+    const undo = menu.items.find((item) => item.label.startsWith('撤销接入'));
+    check('撤销项可用性随接入状态变化', undo?.disabled, expectUndoDisabled);
+    return menu;
+}
+
+async function clickMenuItem(cdp, keyword) {
+    const clicked = await cdp.eval(`
+        const items = Array.from(window.siyuan.menus.menu.element.querySelectorAll('.b3-menu__item'));
+        const target = items.find((item) => (item.textContent || '').includes(${JSON.stringify(keyword)}));
+        if (!target) return false;
+        target.click();
+        return true;
+    `);
+    await sleep(500);
+    return clicked;
+}
+
+async function scenarioPathRow(cdp) {
+    console.log('\n\x1b[1m▸ 「指定 DSH 程序…」真的会展开路径行\x1b[0m');
+    const before = await panelSnapshot(cdp);
+    // 已经展开时先收起，才能验证「点了会展开」这个方向
+    if (before.hasPathInput) {
+        await clickMenuItem(cdp, '收起程序路径');
+        await panelSnapshot(cdp);
+    }
+    const collapsed = await panelSnapshot(cdp);
+    assert(!collapsed.hasPathInput, '先收起路径行（为验证展开做准备）');
+
+    const clicked = await clickMenuItem(cdp, '指定 DSH 程序');
+    assert(clicked, '点到「指定 DSH 程序…」');
+    const after = await panelSnapshot(cdp);
+    assert(!collapsed.hasPathInput && after.hasPathInput, '路径输入行由隐藏变为可见',
+        `before=${collapsed.hasPathInput} after=${after.hasPathInput}`);
+    assert(after.rows.some((row) => row.title === 'DSH 程序'), '出现「DSH 程序」行',
+        after.rows.map((r) => r.title).join(' | '));
+}
+
+async function scenarioRevoke(cdp, home) {
+    console.log('\n\x1b[1m▸ 「撤销接入…」走确认框并交给 pnpm 包名\x1b[0m');
+    await cdp.eval(`
+        window.siyuan.menus.menu.remove();
+        // 统计 confirm 是否被调用（宿主的 confirm 是自定义对话框）
+        window.__dialogBefore = document.querySelectorAll('.b3-dialog--open').length;
+        return true;
+    `);
+
+    const panel = await panelSnapshot(cdp);
+    await cdp.clickAt(panel.more.x, panel.more.y);
+    await sleep(600);
+    resetSpawnLog();
+    const clicked = await clickMenuItem(cdp, '撤销接入');
+    assert(clicked, '点到「撤销接入…」');
+    await sleep(700);
+
+    const dialog = await cdp.eval(`
+        const dialogs = Array.from(document.querySelectorAll('.b3-dialog--open'));
+        const confirmDialog = dialogs.find((d) => (d.textContent || '').includes('撤销接入 DSH'));
+        return {
+            shown: !!confirmDialog,
+            text: confirmDialog ? (confirmDialog.querySelector('.b3-dialog__content')?.textContent || '').slice(0, 120) : null,
+        };
+    `);
+    assert(dialog.shown, '弹出二次确认框（不是直接执行）', JSON.stringify(dialog));
+    assert(/checkout/.test(dialog.text ?? ''), '确认框说明了不会动用户自己的 checkout',
+        dialog.text);
+
+    // 确认执行
+    const confirmed = await cdp.eval(`
+        const dialogs = Array.from(document.querySelectorAll('.b3-dialog--open'));
+        const confirmDialog = dialogs.find((d) => (d.textContent || '').includes('撤销接入 DSH'));
+        if (!confirmDialog) return 'no-dialog';
+        const button = Array.from(confirmDialog.querySelectorAll('button'))
+            .find((b) => /确定|确认/.test(b.textContent));
+        if (!button) return 'no-button';
+        button.click();
+        return 'ok';
+    `);
+    check('确认框里能点确认', confirmed, 'ok');
+    await sleep(1500);
+
+    const spec = spawnLog.at(-1)?.spec ?? null;
+    assert(spec, '撤销时调用了 DSH helper', JSON.stringify(spawnLog.map((c) => c.spec?.op)));
+    check('撤销用 op=remove', spec?.op, 'remove');
+    check('交给 pnpm 的是包名而不是路径', spec?.packageName, BUNDLE);
+
+    const manifest = readManifest(home);
+    assert(!bundled(manifest).includes(BUNDLE), 'profile 里已经注销这个 bundle',
+        bundled(manifest).join(', '));
+
+    return { manifest };
+}
+
+async function scenarioRefresh(cdp) {
+    console.log('\n\x1b[1m▸「重新检测」与「复制诊断信息」点了不出事\x1b[0m');
+    await cdp.eval('window.siyuan.menus.menu.remove(); return true;');
+    const panel = await panelSnapshot(cdp);
+    await cdp.clickAt(panel.more.x, panel.more.y);
+    await sleep(600);
+    const refreshed = await clickMenuItem(cdp, '重新检测');
+    assert(refreshed, '点到「重新检测」');
+    await sleep(800);
+
+    const afterRefresh = await panelSnapshot(cdp);
+    assert(afterRefresh.rows.length > 0, '重新检测后面板仍在正常渲染',
+        `${afterRefresh.rows.length} 行`);
+    assert((afterRefresh.rows[0]?.desc ?? '').length > 0, '状态行仍有说明文字',
+        afterRefresh.rows[0]?.desc);
+
+    await cdp.clickAt(afterRefresh.more.x, afterRefresh.more.y);
+    await sleep(600);
+    const copied = await clickMenuItem(cdp, '复制诊断信息');
+    assert(copied, '点到「复制诊断信息」');
+    await sleep(600);
+    const alive = await panelSnapshot(cdp);
+    assert(alive.rows.length > 0, '复制诊断信息后面板仍可交互');
+}
+
+// =====================================================================
+// 主流程
+// =====================================================================
+
+function findEdge() {
+    const found = EDGE_CANDIDATES.find((file) => existsSync(file));
+    if (!found) throw new Error(`找不到 Edge（试过：${EDGE_CANDIDATES.join(' | ')}）`);
+    return found;
+}
+
+async function main() {
+    mkdirSync(OUT_DIR, { recursive: true });
+    const browserProfile = join(OUT_DIR, 'browser-profile');
+    rmSync(browserProfile, { recursive: true, force: true });
+    mkdirSync(browserProfile, { recursive: true });
+
+    const work = mkdtempSync(join(tmpdir(), 'dsh-ui-e2e-'));
+    const home = join(work, '.dsh');
+    const bundleSource = writeBundleSource(join(work, 'plugin-bundle'), { version: '1.0.0' });
+
+    console.log(`\n\x1b[1m▸ 临时 DSH 环境\x1b[0m`);
+    console.log(`  ${home}`);
+    makeDshHome(home, { state: 'installed', bundleSource, recordUrl: null });
+
+    const rpc = await startRpcServer({
+        hostDir: home,
+        pageBuilder: () => '<!doctype html><title>e2e</title>',
+    });
+    console.log(`  RPC ${rpc.port}`);
+
+    const edge = findEdge();
+    console.log(`\n\x1b[1m▸ 启动 headless Edge（CDP ${DEBUG_PORT}）\x1b[0m`);
+    const browser = spawn(edge, [
+        '--headless=new',
+        '--disable-gpu',
+        `--remote-debugging-port=${DEBUG_PORT}`,
+        `--user-data-dir=${browserProfile}`,
+        '--no-first-run',
+        '--no-default-browser-check',
+        '--window-size=1500,1000',
+        `http://127.0.0.1:${SY_PORT}/`,
+    ], { stdio: 'ignore' });
+
+    let cdp = null;
+    try {
+        const target = await pickPageTarget(DEBUG_PORT, { timeoutMs: 45000 });
+        cdp = await Cdp.connect(target.webSocketDebuggerUrl);
+        const pageErrors = [];
+        cdp.onConsole = (type, text) => {
+            if (type === 'error') pageErrors.push(text.split('\n')[0].slice(0, 160));
+        };
+
+        await waitForSiyuan(cdp);
+        // openSetting 会重拉配置并冲掉 dataDir，所以顺序必须是：先打开面板，再接管环境
+        await openPanel(cdp);
+        await installFixtureEnv(cdp, rpc, home, join(PLUGIN_PARENT, 'plugins', 'siyuan-trex-toolbox'));
+        // 环境换完后让面板重新探测一次
+        await cdp.eval(`
+            const dialog = Array.from(document.querySelectorAll('.b3-dialog')).pop();
+            const button = Array.from(dialog.querySelectorAll('button'))
+                .find((b) => b.textContent.trim() === '重新检测');
+            if (button) button.click();
+            return true;
+        `);
+        await sleep(900);
+
+        await scenarioBasics(cdp);
+        await scenarioMenu(cdp, { expectUndoDisabled: false });
+        await scenarioPathRow(cdp);
+        await scenarioRevoke(cdp, home);
+        await scenarioRefresh(cdp);
+
+        // 撤掉之后再看一次：状态应回到「未接入」，撤销项应变灰
+        console.log('\n\x1b[1m▸ 撤销之后状态确实变了\x1b[0m');
+        await cdp.eval('window.siyuan.menus.menu.remove(); return true;');
+        const finalPanel = await panelSnapshot(cdp);
+        assert(finalPanel.rows[0]?.desc.includes('尚未接入') || finalPanel.rows[0]?.badge.includes('未接入'),
+            '状态行变成「未接入」',
+            `${finalPanel.rows[0]?.badge} / ${finalPanel.rows[0]?.desc}`);
+        const finalMenu = await scenarioMenu(cdp, { expectUndoDisabled: true });
+        assert(finalMenu.items.some((item) => item.label.startsWith('撤销接入') && item.disabled),
+            '未接入时撤销项是灰的');
+
+        const shot = join(OUT_DIR, 'panel.png');
+        await cdp.screenshot(shot);
+        console.log(`\n  截图: ${shot}`);
+
+        if (pageErrors.length) {
+            console.log('\n\x1b[33m页面错误（多为宿主其它插件，仅提示）:\x1b[0m');
+            for (const line of [...new Set(pageErrors)].slice(0, 3)) console.log(`    ${line}`);
+        }
+    } finally {
+        cdp?.close();
+        browser.kill();
+        await rpc.close();
+        if (KEEP) {
+            console.log(`\n  临时目录保留: ${work}`);
+        } else {
+            await sleep(400);
+            rmSync(work, { recursive: true, force: true });
+            rmSync(browserProfile, { recursive: true, force: true });
+        }
+    }
+
+    console.log(`\n\x1b[1mAI 侧边栏设置页: ${checks - failures}/${checks} 通过\x1b[0m`);
+    if (failures > 0) process.exitCode = 1;
+}
+
+await main();
