@@ -72,6 +72,17 @@ const runningText = (alive: DshLiveness | null): string | null => {
     return alive.running ? 'DSH 运行中' : 'DSH 未运行';
 };
 
+/**
+ * 写 profile 之前的「要不要先退出」提示。
+ *
+ * 只有确认在跑时才说「先退出」；确认没跑就明确说「可以直接接入」；
+ * 探测结果没出来就什么都不说 —— 不猜。
+ */
+const beforeWriteText = (alive: DshLiveness | null): string | null => {
+    if (!alive) return null;
+    return alive.running ? '需先退出 DSH 才能写入' : 'DSH 未运行，可以直接写入';
+};
+
 export function summarizeBootstrap(input: SummaryInput): BootstrapSummary {
     const { state, alive, drift, running, blocked, lastError } = input;
     const needsPath = !hasExecutable(input);
@@ -104,12 +115,14 @@ export function summarizeBootstrap(input: SummaryInput): BootstrapSummary {
         }
         case 'registered-only':
             badge = { label: '接入不完整', tone: 'warn' };
-            summary = join(['profile 里有登记但找不到包', '点「修复接入」重装', missingExe]);
+            // 修复和安装一样要写 profile，DSH 在跑就会被拦；
+            // 摘要必须先说清这点，否则用户点下去才被告知
+            summary = join(['profile 里有登记但找不到包', missingExe ?? beforeWriteText(alive)]);
             primary = { label: '修复接入', mode: 'install', assumeClosed: false };
             break;
         case 'not-installed':
             badge = { label: '未接入', tone: 'muted' };
-            summary = join([`profile「${state.target.profile}」尚未接入`, '接入时需先退出 DSH', missingExe]);
+            summary = join([`profile「${state.target.profile}」尚未接入`, missingExe ?? beforeWriteText(alive)]);
             primary = { label: '接入 DSH', mode: 'install', assumeClosed: false };
             break;
         default:

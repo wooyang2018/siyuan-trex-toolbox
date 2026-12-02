@@ -63,10 +63,22 @@ console.log('\n\x1b[1m▸ 未接入 / 不完整 / 无法检测\x1b[0m');
     const fresh = summarizeBootstrap(base({ state: { kind: 'not-installed', target, status: { registered: false, specifier: null, resolvedDir: null } } }));
     check('未接入主按钮', fresh.primary.mode, 'install');
     check('未接入状态点', fresh.badge.tone, 'muted');
-    assert(fresh.summary.includes('先退出 DSH'), '提前告知接入要退出 DSH');
+    assert(fresh.summary.includes('需先退出'), 'DSH 在跑时提前告知要先退出');
+
+    const freshIdle = summarizeBootstrap(base({
+        alive: { running: false, reason: '已无响应' },
+        state: { kind: 'not-installed', target, status: { registered: false, specifier: null, resolvedDir: null } },
+    }));
+    assert(freshIdle.summary.includes('可以直接写入'), 'DSH 没跑时说可以直接接入',
+        freshIdle.summary);
+    assert(!freshIdle.summary.includes('需先退出'), '不会在没有阻碍时喊「先退出」',
+        freshIdle.summary);
 
     const half = summarizeBootstrap(base({ state: { kind: 'registered-only', target, status: { ...status, resolvedDir: null } } }));
     check('不完整主按钮', half.primary.label, '修复接入');
+    assert(half.summary.includes('需先退出'), '修复接入也会提前说清要先退出', half.summary);
+    assert(!half.summary.includes('点「修复接入」重装'), '不再用一句空话占用摘要额度',
+        half.summary);
 
     const lost = summarizeBootstrap(base({ state: { kind: 'unknown', reason: '读不了 package.json' } }));
     check('无法检测主按钮', lost.primary.mode, 'retry');
