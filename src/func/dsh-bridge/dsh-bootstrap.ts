@@ -226,7 +226,13 @@ export interface ExecutableProbe {
     candidates: string[];
 }
 
-/** 取第一个真实存在的可执行文件，并优先选能确认为 DSH 安装的那个 */
+/**
+ * 取第一个真实存在的可执行文件，优先选能确认为 DSH 安装的那个。
+ *
+ * 面板要 `verified`/`candidates` 用来显示结论与候选，安装流程只要那个路径 ——
+ * 所以只有这一个实现，`resolveExecutable` 取它的 `.path`。两份实现曾经并存，
+ * 改了一处忘另一处会让面板显示「已确认」而安装用的却是另一个。
+ */
 export function probeExecutable(options: BootstrapOptions): ExecutableProbe {
     const candidates = candidateExecutables(options);
     const bridge = resolveBridge(options);
@@ -247,21 +253,13 @@ export function probeExecutable(options: BootstrapOptions): ExecutableProbe {
     };
 }
 
-/** 取第一个真实存在的可执行文件 */
-export function resolveExecutable(bridge: NodeBridge, options: BootstrapOptions): string | null {
-    const candidates = candidateExecutables(options);
-    const existing = candidates.filter((candidate) => {
-        try {
-            return bridge.fs.existsSync(candidate);
-        } catch {
-            return false;
-        }
-    });
-    return existing.find((candidate) => looksLikeDshInstall(bridge, candidate)) ?? existing[0] ?? null;
+/** 安装流程用：只要那个能用的可执行文件路径 */
+export function resolveExecutable(options: BootstrapOptions): string | null {
+    return probeExecutable(options).path;
 }
 
-/** 扫描 profile 目录，只保留结构认识的 */
-export function listProfiles(bridge: NodeBridge, home: string): Array<{ name: string; dir: string; pkg: any }> {
+/** 扫描 profile 目录，只保留结构认识的（`pickProfile` 用，不对外） */
+function listProfiles(bridge: NodeBridge, home: string): Array<{ name: string; dir: string; pkg: any }> {
     const root = bridge.path.join(home, 'profiles');
     let entries: string[] = [];
     try {
@@ -497,19 +495,9 @@ export async function updateInstalledBundle(options: BootstrapOptions): Promise<
 
     // 更新会覆盖 profile 正在加载的那份文件：DSH 在跑时必须先拦住，
     // 否则要么被 Windows 文件锁挡住、要么让它读到半份代码。
-    if (options.assumeClosed) {
-        record('skip-liveness → 用户确认已退出');
-    } else {
-        const liveness = await detectLiveness(options, target, resolveHome(bridge, options));
-        if (liveness.running) {
-            return {
-                ok: false,
-                message: `请先退出 DeepSeek Harness 再更新 bundle（${liveness.reason}）。确认已退出可点「我已退出，继续」`,
-                steps,
-            };
-        }
-        record(`not-running → ${liveness.reason}`);
-    }
+    const blocked = await requireDshStopped(
+        options, target, resolveHome(bridge, options), '更新 bundle', record);
+    if (blocked) return { ...blocked, steps };
 
     try {
         copyDirectory(bridge, options.bundleSource, staged);
@@ -620,6 +608,39 @@ export async function detectRunning(options: BootstrapOptions): Promise<DshLiven
     const bridge = resolveBridge(options);
     if (!bridge) return { running: false, reason: '当前环境没有 window.require（非 Electron 桌面端）' };
     return detectLiveness(options, resolved.target, resolveHome(bridge, options));
+}
+
+/**
+ * 写 profile 之前的统一闸门：DSH 在跑就拦住，返回一句可操作的提示。
+ *
+ * `install` / `uninstall` / `update` 三个动作都会改 profile，而 DSH 运行时
+ * 要么被 Windows 文件锁挡住、要么让它读到半份代码。三处的判定与文案一度各写一遍，
+ * 改动时很容易只修其中一处（`update` 就漏过检查，见 56eab28），所以收成一处。
+ *
+ * @param action 动作名，进提示文案：「接入」「撤销接入」「更新 bundle」
+ * @returns 需要拦住时返回失败结果；`null` 表示可以继续
+ */
+async function requireDshStopped(
+    options: BootstrapOptions,
+    target: DshTarget,
+    home: string,
+    action: string,
+    record: (step: string) => void,
+): Promise<StepResult | null> {
+    if (options.assumeClosed) {
+        record('skip-liveness → 用户确认已退出');
+        return null;
+    }
+    const liveness = await detectLiveness(options, target, home);
+    if (liveness.running) {
+        return {
+            ok: false,
+            message: `请先退出 DeepSeek Harness 再${action}（${liveness.reason}）。确认已退出可点「我已退出，继续」`,
+            steps: [],
+        };
+    }
+    record(`not-running → ${liveness.reason}`);
+    return null;
 }
 
 /** 结果文件路径：helper 用它回传结论，绕开 pnpm 的 stdout */
@@ -755,21 +776,10 @@ export async function installToDsh(options: BootstrapOptions): Promise<StepResul
     }
     if (state.kind === 'unknown') return { ok: false, message: state.reason, steps };
 
-    if (options.assumeClosed) {
-        record('skip-liveness → 用户确认已退出');
-    } else {
-        const liveness = await detectLiveness(options, target, home);
-        if (liveness.running) {
-            return {
-                ok: false,
-                message: `请先退出 DeepSeek Harness 再接入（${liveness.reason}）。确认已退出可点「我已退出，继续」`,
-                steps,
-            };
-        }
-        record(`not-running → ${liveness.reason}`);
-    }
+    const blockedInstall = await requireDshStopped(options, target, home, '接入', record);
+    if (blockedInstall) return { ...blockedInstall, steps };
 
-    const executable = resolveExecutable(bridge, options);
+    const executable = resolveExecutable(options);
     if (!executable) {
         return {
             ok: false,
@@ -851,21 +861,10 @@ export async function uninstallFromDsh(options: BootstrapOptions): Promise<StepR
         return { ok: true, message: `profile「${target.profile}」里没有 ${BUNDLE_PACKAGE}，无需撤销`, steps };
     }
 
-    if (options.assumeClosed) {
-        record('skip-liveness → 用户确认已退出');
-    } else {
-        const liveness = await detectLiveness(options, target, home);
-        if (liveness.running) {
-            return {
-                ok: false,
-                message: `请先退出 DeepSeek Harness 再撤销接入（${liveness.reason}）。确认已退出可点「我已退出，继续」`,
-                steps,
-            };
-        }
-        record(`not-running → ${liveness.reason}`);
-    }
+    const blockedUninstall = await requireDshStopped(options, target, home, '撤销接入', record);
+    if (blockedUninstall) return { ...blockedUninstall, steps };
 
-    const executable = resolveExecutable(bridge, options);
+    const executable = resolveExecutable(options);
     if (!executable) return { ok: false, message: '找不到 DeepSeek Harness 可执行文件', steps };
 
     if (state.status.specifier) {
