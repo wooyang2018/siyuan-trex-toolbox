@@ -15,7 +15,7 @@ import { spawnSync } from 'node:child_process';
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
 const files = readdirSync(__dirname)
-  .filter(f => f.startsWith('test-') && f.endsWith('.ts'))
+  .filter(f => f.startsWith('test-') && (f.endsWith('.ts') || f.endsWith('.mjs')))
   .sort();
 
 if (!files.length) {
