@@ -11,7 +11,7 @@ import { showMessage } from 'siyuan';
 import { buildDockLayout, type DockLayout } from './dock-layout';
 import { injectTextToWebview, injectTextToWebviewComposer } from './inject-text';
 import type { DshEndpoint } from './dsh-token';
-import { captureSelectedText } from './drag-payload';
+import { captureSelectedText, selectionOffsets } from './drag-payload';
 import { formatBlockReference, readBlockMeta, type BlockMeta } from './block-payload';
 
 // ===== 与 index.tsx 共享的接口（避免循环依赖） =====
@@ -25,8 +25,15 @@ export type BlockDragPayload = 'meta' | 'markdown';
 export interface DockConfig {
     /** meta：只插一行块引用；markdown：插整块 Markdown（旧行为） */
     blockDragPayload: BlockDragPayload;
-    /** meta 模式的模板，支持 {id} {type} {doc} {anchor} */
+    /** meta 模式的模板，支持 {id} {type} {doc} {anchor} {selection} */
     blockRefTemplate: string;
+    /**
+     * 拖选区时是否附一行带 `selection` 的块引用。
+     *
+     * 默认开：只发裸文本时模型不知道这段字出自哪一块，只能反问。
+     * 关掉的场景是用户明确只要文字（比如拖一段去改写）。
+     */
+    selectionRef: boolean;
 }
 
 /** 由调用方注入的副作用：避免本文件直接耦合 plugin/IO 层 */
@@ -77,6 +84,8 @@ export class DockController {
     private activeDragText = '';
     /** 本次拖动目标的块信息；drop 时同步生成 meta 引用，不再取整块正文 */
     private activeDragMeta: BlockMeta | null = null;
+    /** 本次拖动的选区在块内的偏移（`12-48`）；整块拖动或跨块时为空 */
+    private activeDragSelection = '';
 
     // ── 认证状态 ──
     /** 当前页面是否停在 DSH 的 401 认证页 */
@@ -140,6 +149,7 @@ export class DockController {
         this.activeDragId = null;
         this.activeDragText = '';
         this.activeDragMeta = null;
+        this.activeDragSelection = '';
         this.destroyMedia();
     }
 
@@ -307,16 +317,18 @@ export class DockController {
         const blockHint = this.cfg.blockDragPayload === 'markdown'
             ? '拖块发整块 Markdown'
             : '拖块只发一行块引用（含块 ID）';
+        // 提示要跟着开关走，否则用户关掉附带定位后仍然看到「附块定位」
+        const selectionHint = this.cfg.selectionRef !== false ? '拖选区附块定位' : '拖选区只发选区';
         if (this.deps.useWebview) {
             dropHint.innerHTML =
                 `<span style="font-size:22px;">📝</span>
                  <span>松开鼠标，把选中文本或块引用插入光标处</span>
-                 <span style="font-size:11px;opacity:0.7;">（拖选区只发选区，${blockHint}）</span>`;
+                 <span style="font-size:11px;opacity:0.7;">（${selectionHint}，${blockHint}）</span>`;
         } else {
             dropHint.innerHTML =
                 `<span style="font-size:22px;">📋</span>
                  <span>松开鼠标，把选中文本或块引用复制到剪贴板</span>
-                 <span style="font-size:11px;opacity:0.7;">在 DSH 输入框中 Ctrl+V 粘贴即可（${blockHint}）</span>`;
+                 <span style="font-size:11px;opacity:0.7;">在 DSH 输入框中 Ctrl+V 粘贴即可（${selectionHint}，${blockHint}）</span>`;
         }
     };
 
@@ -350,10 +362,12 @@ export class DockController {
             const blockId = this.activeDragId;
             const draggedText = this.activeDragText;
             const meta = this.activeDragMeta;
+            const selection = this.activeDragSelection;
             this.hideDrop();
             this.activeDragId = null;
             this.activeDragText = '';
             this.activeDragMeta = null;
+            this.activeDragSelection = '';
             if (!blockId) return;
 
             // 拖的是选区就发选区；拖整块默认只发一行 meta 引用（正文交给 DSH 自己取）
@@ -372,6 +386,23 @@ export class DockController {
                     // meta 在 dragstart 就取好了，drop 时同步出结果，不多一次网络往返
                     textToInsert = formatBlockReference(meta, this.cfg.blockRefTemplate) || blockId;
                     label = '块引用已插入';
+                }
+            } else if (this.cfg.selectionRef !== false) {
+                // 选中文本 + 引用行：模型既拿到原文，也知道它出自哪一块的第几个字符，
+                // 不必反问，也不用为一段话把整块读一遍。
+                // meta 缺失（块 ID 不合法、拖的是别的 DOM）时只补 id：拿不到的信息省掉，
+                // 但绝不拿裸 ID 冒充引用行。
+                const refMeta: BlockMeta = {
+                    id: meta?.id ?? blockId,
+                    type: meta?.type ?? '',
+                    doc: meta?.doc ?? '',
+                    anchor: meta?.anchor ?? '',
+                    selection: meta?.selection ?? selection,
+                };
+                const ref = formatBlockReference(refMeta, this.cfg.blockRefTemplate);
+                if (ref) {
+                    textToInsert = `${draggedText}\n\n${ref}`;
+                    label = '已插入选中文本与块定位';
                 }
             }
 
@@ -392,7 +423,7 @@ export class DockController {
 
     private onDragStart = (e: DragEvent): void => {
         const target = e.target;
-        const blockEl = target instanceof Element ? target.closest('[data-node-id]') : null;
+        let blockEl = target instanceof Element ? target.closest('[data-node-id]') : null;
         // meta 与块 ID 一起在 dragstart 定下来；drop 之后选区/DOM 都可能已经变了
         let meta = readBlockMeta(blockEl, this.deps.currentDocId());
         const id = meta?.id
@@ -402,18 +433,30 @@ export class DockController {
         // 从块标 / 图片手柄起拖时，拖动目标可能在块元素之外（gutter 是覆盖层），
         // 这时按 dataTransfer 里的 ID 回查一次，避免退化成光秃秃一个 ID
         if (!meta && id) {
-            try { meta = readBlockMeta(document.querySelector(`[data-node-id="${id}"]`), this.deps.currentDocId()); } catch { meta = null; }
+            try {
+                const found = document.querySelector(`[data-node-id="${id}"]`);
+                // 量选区偏移要的是「那块 DOM」，gutter 起拖时只能回查得到
+                blockEl = blockEl ?? found;
+                meta = readBlockMeta(found, this.deps.currentDocId());
+            } catch { meta = null; }
         }
         if (!id || !e.dataTransfer) {
             this.activeDragId = null;
             this.activeDragText = '';
             this.activeDragMeta = null;
+            this.activeDragSelection = '';
             return;
         }
         this.activeDragId = id;
-        this.activeDragMeta = meta && meta.id === id ? meta : null;
+        const selection = window.getSelection();
+        // 偏移也在这里量：drop 时选区可能已经被浏览器清掉。
+        // 跨块会返回空串，于是引用行不会带上一个对不上的位置。
+        this.activeDragSelection = selectionOffsets(selection, blockEl);
+        this.activeDragMeta = meta && meta.id === id
+            ? { ...meta, selection: this.activeDragSelection || meta.selection }
+            : null;
         // 先取选区再写 dataTransfer，避免任何顺序上的意外
-        this.activeDragText = captureSelectedText(window.getSelection(), target);
+        this.activeDragText = captureSelectedText(selection, target);
         try {
             e.dataTransfer.setData('text/plain', id);
             e.dataTransfer.setData(BLOCK_ID_TEXT_TYPE, id);
@@ -428,6 +471,7 @@ export class DockController {
         this.activeDragId = null;
         this.activeDragText = '';
         this.activeDragMeta = null;
+        this.activeDragSelection = '';
         this.hideDrop();
         // hideDrop 内已恢复 pointer-events
     };
@@ -449,6 +493,7 @@ export class DockController {
         this.activeDragId = null;
         this.activeDragText = '';
         this.activeDragMeta = null;
+        this.activeDragSelection = '';
     };
 
     private bindGlobalDrag(): void {

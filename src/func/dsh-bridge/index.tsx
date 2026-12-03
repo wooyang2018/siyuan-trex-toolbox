@@ -48,6 +48,8 @@ const config: DockConfig = {
     // 拖整块默认只发一行块引用；正文由 DSH 用 mcp__siyuan__* 自己取
     blockDragPayload: 'meta',
     blockRefTemplate: DEFAULT_BLOCK_REF_TEMPLATE,
+    // 拖选区默认附一行带 selection 的块引用：只发裸文本时模型无从知道它出自哪里
+    selectionRef: true,
 };
 
 // ===== 辅助：提取块 ID =====
@@ -202,6 +204,7 @@ const saveConfig = async () => {
     await plugin_.saveData(CONFIG_STORAGE_NAME, {
         blockDragPayload: config.blockDragPayload,
         blockRefTemplate: config.blockRefTemplate,
+        selectionRef: config.selectionRef,
         dshAppPath,
     });
 };
@@ -263,6 +266,10 @@ export function load(plugin: FMiscPlugin) {
             }
             if (typeof stored.blockRefTemplate === 'string' && stored.blockRefTemplate.trim()) {
                 config.blockRefTemplate = stored.blockRefTemplate;
+            }
+            // 老配置里没有这个键 → 保持默认 true，不要被 undefined 覆写成「关」
+            if (typeof stored.selectionRef === 'boolean') {
+                config.selectionRef = stored.selectionRef;
             }
             if (typeof stored.dshAppPath === 'string') dshAppPath = stored.dshAppPath;
         }
