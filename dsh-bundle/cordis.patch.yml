@@ -31,3 +31,19 @@
     # including why the port is read from the running listener instead of assumed.
     - id: siyuan-web-url
       name: 'siyuan-trex-dsh-bundle'
+
+    # Flashcard review data. The official SiYuan MCP exposes no riff tool, so the
+    # review loop (due cards, grading, deck management) only exists over the
+    # kernel's /api/riff/* endpoints. This row registers three tools that mirror
+    # those endpoints 1:1. The token, when a workspace needs one, comes from
+    # SIYUAN_TOKEN rather than this file so it never lands in the profile layer.
+    - id: siyuan-review
+      name: 'siyuan-trex-dsh-bundle/review'
+      config:
+        timeoutMs: 15000
+
+    # Reference dialect. A <siyuan-block .../> line is a pointer, not content;
+    # this section tells the model to read the block before claiming anything
+    # about it, mirroring how DSH's own @file references behave.
+    - id: siyuan-reference
+      name: 'siyuan-trex-dsh-bundle/reference'

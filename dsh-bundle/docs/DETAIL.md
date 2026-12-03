@@ -1,6 +1,8 @@
 # SiYuan for DeepSeek Harness
 
-One bundle, three effects: DeepSeek Harness gets the SiYuan kernel's native MCP tools, the SiYuan authoring skills that explain how to use them, and the tokenized web URL the SiYuan sidebar needs to open this Harness.
+One bundle, five effects: DeepSeek Harness gets the SiYuan kernel's native MCP tools, the SiYuan authoring skills that explain how to use them, the tokenized web URL the SiYuan sidebar needs to open this Harness, flashcard review tools that the MCP surface lacks, and the reading contract for the block references SiYuan inserts.
+
+Kernel access from the review tools needs the same endpoint as the MCP row. They send `Authorization: Token <value>` only when `SIYUAN_TOKEN` is set, so a workspace with authentication enabled works without putting the secret in a patch file.
 
 ## Prerequisites
 
@@ -14,6 +16,8 @@ One bundle, three effects: DeepSeek Harness gets the SiYuan kernel's native MCP 
 | `siyuan-mcp` | Inserts one `@deepseek-ai/dsh-mcp-client` row named `siyuan` over Streamable HTTP. Registers `mcp__siyuan__notebook`, `document`, `block`, `attr`, `sql`, `search`, `ref`, `asset`, and the rest of the kernel tool surface. |
 | `siyuan-trex-skills` | Inserts a second `@deepseek-ai/dsh-skill-filesystem` provider named `siyuan-trex`, whose bundled root is this package's `skills/` directory. |
 | `siyuan-web-url` | Publishes this process's tokenized web URL to `~/.dsh/siyuan-web-url.json`, so the SiYuan toolbox sidebar can sign itself in. |
+| `siyuan-review` | Registers three Host tools — `siyuan_deck`, `siyuan_cards`, `siyuan_review` — that mirror the kernel's `/api/riff/*` endpoints 1:1, because the official MCP exposes no flashcard data. Writes default to `dryRun: true`. |
+| `siyuan-reference` | Contributes one system prompt section describing the `<siyuan-block …/>` dialect, so a reference line is read rather than guessed at. See [SiYuan block references](#siyuan-block-references). |
 
 ## Skills shipped
 
@@ -26,6 +30,25 @@ All vendored from `siyuan-skills`; see [VENDOR.md](../VENDOR.md).
 | `siyuan-flashcard` | Distill key knowledge into SiYuan pages and register L1–L4 flashcards into a deck. |
 
 The skills assume the `mcp__siyuan__*` tools, which this bundle installs, so they work as written instead of telling the model to look for a different client.
+
+## SiYuan block references
+
+Dragging a block, or a text selection inside one, from SiYuan into a session inserts a single reference line instead of the block text:
+
+```text
+<siyuan-block id="20250101120000-abcdefg" type="paragraph" doc="20250101093000-hijklmn" anchor="Reading notes" selection="12-48" />
+```
+
+`selection` appears only when the drag carried a text selection; `doc` and `anchor` are dropped when the SiYuan side cannot resolve them, and the template itself is user-editable, so the set of attributes varies. Any line whose tag is `siyuan-block` is a reference, whatever else it carries.
+
+A reference is a pointer, not content, and the `siyuan-reference` row (`siyuan-trex-dsh-bundle/reference` in `cordis.patch.yml`) exists to say so. It contributes one system prompt section — `name: 'siyuan-reference'`, `order: 60`, `interpolate: false` — stating the four rules the model owes this dialect. They mirror the contract DSH's own `@file` references use:
+
+1. A `<siyuan-block .../>` line refers to a block; it carries no body text, so nothing may be quoted, summarized or described from the line alone.
+2. Read before asserting: call `mcp__siyuan__block` with `get_kramdown` and the id from the line. Claiming what a block contains without that read is an error, even when the id or the anchor text looks familiar.
+3. Fetch the body yourself; never ask the user to paste it.
+4. `selection="a-b"`, `doc` and `anchor` — plus `root` or `hpath` if a custom template adds them — are locators only: a code-point range inside the block's text content (not its anchor summary), the owning document id, a summary of the block's opening text, the root block id and the notebook path. None of them is content.
+
+The section is registered inside `ctx.effect`, so disabling the row removes the paragraph rather than leaving a stale one behind. `interpolate: false` is required because the text carries angle brackets and quoted attributes: the section is emitted verbatim instead of being run through variable interpolation.
 
 ## Handing the web URL to other local apps
 
