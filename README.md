@@ -155,12 +155,16 @@ siyuan-trex-toolbox/
 │   ├── types/             # 类型定义
 │   ├── api/               # API封装
 │   └── index.ts           # 入口文件
-├── dsh-bundle/            # DeepSeek Harness 插件包（MCP 连接 + 思源技能 + Web 地址发布）
-│   ├── cordis.patch.yml        # 注入三行：siyuan-mcp / 技能提供者 / siyuan-web-url
+├── dsh-bundle/            # DeepSeek Harness 插件包（MCP 连接 + 思源技能 + 复习工具 + Web 地址发布）
+│   ├── cordis.patch.yml        # 注入五行：siyuan-mcp / 技能提供者 / siyuan-web-url / siyuan-review / siyuan-reference
 │   ├── index.js                # siyuan-web-url 行：把带 token 的地址写到 ~/.dsh/
+│   ├── siyuan-api.js           # 内核 HTTP 客户端（复习工具与后续审计共用，token 不外泄）
+│   ├── review/                 # 复习工具：siyuan_deck / siyuan_cards / siyuan_review
+│   ├── reference/              # 块引用的读法约定（systemPrompt section）
 │   ├── skills/                 # siyuan-markup / siyuan-knowledge / siyuan-flashcard
 │   ├── VENDOR.md               # 技能快照的来源与人工同步步骤
 │   └── docs/DETAIL.md          # 插件详情页文案
+├── specs/                 # 跨 agent 的设计规格（每条轨道一份，可直接当任务书）
 ├── public/                # 静态资源
 ├── scripts/
 │   ├── build/                  # 构建与安装
