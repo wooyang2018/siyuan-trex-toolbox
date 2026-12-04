@@ -1,4 +1,4 @@
-import { createSignal, For, Show } from 'solid-js';
+import { createEffect, createSignal, For, on, Show } from 'solid-js';
 import type { CardRenderData } from '../../review/types';
 import type { CardType } from '@/types/srs';
 import { formatClozeQuestion, formatDisplayText } from '../../shared/card-display';
@@ -39,6 +39,18 @@ export function FocusCardRenderer(props: {
     animationClass: string;
 }) {
     const [selectedOptions, setSelectedOptions] = createSignal<Set<string>>(new Set());
+
+    /**
+     * 外层 `<Show>` 不是 keyed，同一场复习里换卡时这个组件实例是被复用的。
+     * 不在换卡时清空，上一张的选择会带进下一张：多选卡一露头就已经有选中项，
+     * `checkCorrect` 按上一张的标号判分；单选卡也会在点之前就显示已选。
+     */
+    createEffect(
+        on(
+            () => props.data.card.id,
+            () => setSelectedOptions(new Set<string>()),
+        ),
+    );
 
     const display = () => props.data.display;
     const type = () => props.data.card.type;
