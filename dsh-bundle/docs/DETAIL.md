@@ -25,7 +25,7 @@ All vendored from `siyuan-skills`; see [VENDOR.md](../VENDOR.md).
 | Skill | Purpose |
 |---|---|
 | `siyuan-markup` | SiYuan's own Markdown extensions, block references, embeds, callouts, super blocks, chart and Excalidraw blocks, and read-only SQL against the `blocks` table. |
-| `siyuan-knowledge` | Initialize, ingest, query, audit and maintain a compiled knowledge base inside a SiYuan notebook. |
+| `siyuan-knowledge` | Turn a whole subject area into a reviewable learning knowledge base: propose an outline for approval first, then research each node into a page with a worked explanation, a conclusion, counter-evidence and references. |
 | `siyuan-flashcard` | Distill key knowledge into SiYuan pages and register L1–L4 flashcards into a deck. |
 
 The skills assume the `mcp__siyuan__*` tools, which this bundle installs, so they work as written instead of telling the model to look for a different client.

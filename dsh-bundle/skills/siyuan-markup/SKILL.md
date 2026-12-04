@@ -11,7 +11,7 @@ description: 写思源专有标记、构造只读 SQL，或把 Excalidraw 矢量
 
 | 要写的内容 | 读取 |
 | --- | --- |
-| 块引用、嵌入块、Callout、超级块、图表、HTML、标签 | `references/markup-guide.md` |
+| 块引用、嵌入块、Callout、超级块（含嵌套）、高亮挖空、图表、HTML、标签 | `references/markup-guide.md` |
 | `blocks` 查询或嵌入块里的 SQL | `references/sql-reference.md` |
 | 可继续编辑的 Excalidraw 图 | `references/excalidraw-embed.md`，再运行 `scripts/excalidraw_compose.py` |
 

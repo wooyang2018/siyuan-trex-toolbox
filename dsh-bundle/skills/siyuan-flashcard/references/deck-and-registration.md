@@ -5,18 +5,26 @@
 ## 1. 获取或创建目标牌组 ID
 
 确定本次使用的牌组：
-- **Wiki 知识库兼容模式**：若 `~/.siyuan-wiki/config` 已存在且包含非空的 `SIYUAN_FLASHCARD_DECK_ID`，可直接复用该 ID（默认牌组名 `wiki-cards`）。
-- **通用思源笔记模式（或配置中尚无牌组 ID）**：运行本技能自带的牌组初始化脚本（无 `~/.siyuan-wiki/config` 时同样可直接运行，默认牌组名 `study-cards`，也可按用户心愿传 `--deck <牌组名>`，如 `--deck interview-prep`）：
+- 知识库页面默认 `wiki-cards`；通用页面默认 `study-cards`；用户点名某个牌组时优先。
+- 无论哪种，都在写属性前运行脚本并**显式传名**，确认牌组仍存在（用户可能在思源里删了它）：
 
-```bash
-SIYUAN_API_URL=http://127.0.0.1:6806 SIYUAN_TOKEN=<思源 API Token> \
-  python plugins/siyuan-skills/skills/siyuan-flashcard/scripts/setup_flashcard_deck.py --deck study-cards
+```powershell
+# Windows PowerShell（SIYUAN_TOKEN 已在用户环境变量中设置）
+python <SKILL_DIR>\scripts\setup_flashcard_deck.py --deck wiki-cards
 ```
 
+```bash
+# macOS / Linux（SIYUAN_TOKEN 已在 shell 配置中 export）
+python3 <SKILL_DIR>/scripts/setup_flashcard_deck.py --deck study-cards
+```
+
+脚本从内核实时列出牌组，找到就输出现有 ID，找不到就新建；它不读写任何本地配置文件。**不要直接拿记忆里的旧 ID 去写属性**——牌组被删后照样写 `custom-riff-decks` 不会报错，卡片却不会出现在任何牌组里。
+
 **安全与环境说明**：
-- `SIYUAN_API_URL` 填思源实际监听地址；若宿主的环境变量或本机历史配置已就绪，直接运行脚本即可。**严禁要求用户在聊天框明文粘贴 Token，也严禁在任何输出中打印 Token**。
+- `SIYUAN_API_URL` 默认 `http://127.0.0.1:6806`，思源不在本机或端口不同时才需要设置。**严禁要求用户在聊天框明文粘贴 Token，也严禁在任何输出中打印 Token**；环境变量缺失时请用户自己在系统里设置，然后重跑。
 - 脚本标准输出（stdout）仅有一行牌组 ID（如 `20260301120000-abcdefg`），日志走 stderr。
-- 若本机无法运行该脚本（例如远程宿主未暴露 HTTP 端口且无环境变量），可通过 MCP `sql` 查询库内已有卡片使用过的现成牌组 ID 供用户选择复用：
+- 退出码：`0` 就绪；`2` 缺 Token、连不上内核、请求超时，或存在多个同名牌组（脚本会列出候选，请用户改名后重跑，不要替用户选）；`3` 创建失败。
+- 若本机无法运行该脚本（例如远程宿主未暴露 HTTP 端口且无环境变量），可通过 MCP `sql` 查询库内已有卡片使用过的牌组 ID 供用户选择复用。这条兜底**无法证明牌组仍存在**，复用前要向用户说明：
 
 ```sql
 SELECT DISTINCT value AS deck_id FROM attributes WHERE box='<笔记本 ID>' AND name='custom-riff-decks' AND value != '' LIMIT 20
@@ -40,6 +48,8 @@ WHERE box='<笔记本 ID>'
 LIMIT 50
 ```
 
+这条查询只认首行以全角 `L1（` … `L4（` 开头的块。写卡时就把前缀固定成全角；若发现某张卡写成了半角 `L1(` 或改了前缀，先用 `block` update 改回全角再查，不要扩大 `LIKE` 去猜。查完并按下文剔除 L3/L4 的内层块后，把剩下的块数和本次写入的卡片数对一下，对不上就说明有卡漏了。
+
 ### 关键防坑：区分 L3 / L4 嵌套超级块的内外层！
 
 对于 L3（单选）和 L4（多选），由于采用了双层 `{{{row` 嵌套结构，内层超级块（仅含题干与选项）和外层超级块（含内层超级块 + 答案 + 解析）在 `blocks` 表中都是 `type='s'`，且 `content` 字段都会以 `L3（...` 或 `L4（...` 开头，**上述 SQL 会同时返回内层和外层两个块 ID**！
@@ -59,16 +69,13 @@ LIMIT 50
 
 若发现块结构写坏（如少写了闭合 `}}}`），先用 MCP `block` 修正该块并重查块 ID，**切勿对同一路径再次调用 `document` create**。
 
-对校验通过的外层卡片块，调用 MCP `attr` 写入以下三个属性：
+对校验通过的外层卡片块，调用 MCP `attr` **只写一个属性**：`custom-riff-decks: "<牌组 ID>"`，L1–L4 都一样。
 
-| 卡片层级 | 写入的 `custom-*` 属性键值对 |
-|---|---|
-| **L1** | `custom-card-level`: `"L1"`, `custom-card-type`: `"cloze"`, `custom-riff-decks`: `"<牌组 ID>"` |
-| **L2** | `custom-card-level`: `"L2"`, `custom-card-type`: `"qa"`, `custom-riff-decks`: `"<牌组 ID>"` |
-| **L3** | `custom-card-level`: `"L3"`, `custom-card-type`: `"single-choice"`, `custom-riff-decks`: `"<牌组 ID>"` |
-| **L4** | `custom-card-level`: `"L4"`, `custom-card-type`: `"multi-choice"`, `custom-riff-decks`: `"<牌组 ID>"` |
+层级和题型不另存属性：层级就是首行的 `L1（` … `L4（`，题型由正文标记决定——含 `==挖空==` 是填空，`【单选题】` 是单选，`【多选题】` 是多选，其余是问答。思源本身不区分题型，正反面只看块结构；`siyuan-trex-toolbox` 的复习面板按这些标记推断题型，所以**单选、多选题干里的 `【单选题】`/`【多选题】` 不能省**，否则会被当成问答卡显示。卡片注册完成后可直接用该面板的「复习本篇/此处闪卡」按 L1–L4 层级练习。
 
-注：若该块此前已挂在其他牌组且需同时保留多牌组，`custom-riff-decks` 在思源中以英文逗号分隔多个牌组 ID；常规单牌组直接填入目标 `<牌组 ID>` 即可。
+**`custom-riff-decks` 是整值替换**，写入会覆盖原值。一个块可以同时属于多个牌组，值是英文逗号分隔的牌组 ID。所以写之前先用 MCP `attr` 读出该块现有属性：
+- 没有 `custom-riff-decks`：直接写目标牌组 ID。
+- 已有值：按逗号拆开、去掉空白，目标 ID 不在里面就追加，再整体写回。直接写新 ID 会把卡片从原牌组里静默移走——这等同"移除闪卡"，要走下文的确认话术。
 
 ---
 
@@ -77,16 +84,15 @@ LIMIT 50
 ### 查询某笔记本或页面已注册的闪卡
 
 ```sql
-SELECT b.id, b.root_id, b.hpath, a_level.value AS level, a_deck.value AS decks, b.content
+SELECT b.id, b.root_id, b.hpath, a.value AS decks, b.content
 FROM blocks b
-LEFT JOIN attributes a_level ON a_level.block_id = b.id AND a_level.name = 'custom-card-level'
-LEFT JOIN attributes a_deck ON a_deck.block_id = b.id AND a_deck.name = 'custom-riff-decks'
-WHERE b.box = '<笔记本 ID>'
-  AND (a_level.value IS NOT NULL OR a_deck.value IS NOT NULL)
+JOIN attributes a ON a.block_id = b.id AND a.name = 'custom-riff-decks'
+WHERE b.box = '<笔记本 ID>' AND a.value != ''
 LIMIT 100
 ```
 
-- 若发现 `custom-card-level` 已设置但 `custom-riff-decks` 为空，说明上次制卡漏了注册步骤：回读该块确认有效后补写 `custom-riff-decks`。
+- 漏注册的卡片查法：用第 2 节的定位 SQL 找出本页所有以 `L1（`…`L4（` 开头的外层卡片块，与上面的结果比对，不在里面的就是漏了，回读确认有效后补写 `custom-riff-decks`。
+- 早期写过 `custom-card-level` / `custom-card-type` 的旧卡片不用清理：它们已经没人读，留着不影响复习。
 
 ### 增量修改与移除闪卡
 

@@ -60,11 +60,12 @@ SVG 把场景数据放在根 `<svg>` 下的 `<metadata>` 元素里，用 3 段 H
 
 1. 写 elements JSON。
 2. 运行 `scripts/excalidraw_compose.py`，得到带 metadata 和几何预览的 SVG。
-3. 征得同意后，用 MCP `asset` 上传。`files` 填思源机器上的路径，不要填 Agent 上的 `/tmp`。
+3. 征得同意后，用 MCP `asset` 上传。`files` 填思源所在机器上的路径，不要填只存在于 Agent 机器上的临时路径。
 4. 用 MCP `block` 把 `![说明](assets/...)` 追加到目标文档。路径用上传返回的资源路径，写成 `assets/...`，不要加前导斜杠。
 
-```bash
-cat > /tmp/red-apple.scene.json <<'JSON'
+先把 elements JSON 写进一个文件（用编辑器或文件写入工具，例如 `red-apple.scene.json`）：
+
+```json
 [
   {"type":"ellipse","x":120,"y":160,"width":200,"height":200,
    "strokeColor":"#c92a2a","backgroundColor":"#fa5252","fillStyle":"solid","strokeWidth":3},
@@ -75,17 +76,24 @@ cat > /tmp/red-apple.scene.json <<'JSON'
   {"type":"text","x":160,"y":380,"width":140,"height":30,
    "text":"red apple","fontSize":24,"strokeColor":"#212529"}
 ]
-JSON
+```
 
-python3 ${SKILL_DIR}/scripts/excalidraw_compose.py \
-  --scene-json /tmp/red-apple.scene.json \
-  --output     /tmp/excalidraw-red-apple.svg
+再运行脚本。`<SKILL_DIR>` 是本技能目录；输出路径必须是思源所在机器能读到的位置，因为下一步上传时 `asset` 读的是那台机器上的文件。
+
+```powershell
+# Windows
+python <SKILL_DIR>\scripts\excalidraw_compose.py --scene-json .\red-apple.scene.json --output .\excalidraw-red-apple.svg
+```
+
+```bash
+# macOS / Linux
+python3 <SKILL_DIR>/scripts/excalidraw_compose.py --scene-json ./red-apple.scene.json --output ./excalidraw-red-apple.svg
 ```
 
 脚本会补齐 `id`、`seed`、`version` 等字段。自检反向 inflate 通过才退出 0。stdout 形如：
 
 ```json
-{"output":"/tmp/excalidraw-red-apple.svg","size":2678,"elements":4,"viewBackgroundColor":"#ffffff","selfcheck_ok":true}
+{"output":"<绝对路径>/excalidraw-red-apple.svg","size":2678,"elements":4,"viewBackgroundColor":"#ffffff","selfcheck_ok":true}
 ```
 
 上传前告诉用户：「准备上传思源机器上的 `<路径>`，是否继续？」大于 10 MB 的文件要单独说明体积。思源会给文件名加哈希后缀，`excalidraw-` 前缀仍保留。文档里的图片地址必须用上传结果里的路径，例如 `![红苹果](assets/excalidraw-red-apple-<时间>-<hash>.svg)`。

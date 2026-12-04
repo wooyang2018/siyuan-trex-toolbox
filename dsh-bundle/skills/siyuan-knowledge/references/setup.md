@@ -1,49 +1,46 @@
-# 初始化与配置
+# 预检与目标笔记本
 
-创建、检查或切换当前思源知识库笔记本时使用本文件。读写走已连接的官方思源 MCP。
+首次使用知识库能力、切换笔记本时阅读本文件。读写走已连接的官方思源 MCP。
 
 ## 预检
 
-确认 MCP 里能看到 `notebook` 和 `document`。用 `notebook` 列出笔记本，记下要使用的笔记本 ID。目标笔记本在思源里必须可写。
+1. 确认 MCP 里能看到 `notebook` 和 `document`。工具名、`action` 和字段以客户端给出的 schema 为准，本技能不复述。
+2. 用 `notebook` 列出笔记本，确认目标笔记本存在且可写。只读笔记本上的写入会被拒绝。
+3. 思源版本不低于 3.8.0。
 
-## 配置
+## 目标笔记本
 
-配置只从一个位置读取：
+本技能不创建、不读取任何本地配置文件。每个会话第一次操作时按顺序确定目标笔记本：
 
-1. 读取 `~/.siyuan-wiki/config`；这是唯一配置文件。
-2. 文件不存在时，从 MCP `notebook` 的列表里取得笔记本 ID，并按下方模板创建配置。
+1. 用户点名笔记本 → 用 MCP `notebook` 列表按名称匹配，拿到笔记本 ID。
+2. 用户只给出目标文档或 hpath → 用 MCP `document` 或 SQL 读该文档的 `box`，确认唯一。
+3. 两者都没给 → 用 `notebook` 列出可写笔记本，请用户选。
+4. 选定后在本次会话内固定，SQL 的 `box` 条件都用这个 ID；用户换笔记本时重新确认。
 
-### 必填字段
+文档路径是笔记本内 hpath，不带笔记本名。笔记本名与 ID 不可互相推导，所以每次换库都要重新从 `notebook` 取 ID。
 
-- `SIYUAN_NOTEBOOK_ID`：不可变的笔记本 ID，例如 `20241205084226-rl6jd3a`。创建文档和 SQL 的 `box` 条件都使用它。
+## 目录约定
 
-可选字段：`SIYUAN_FLASHCARD_DECK_ID` 仅在使用 `siyuan-flashcard` 为知识库页面制卡时按需写入与读取，初始化知识库时不要求配置。
-
-文档路径是笔记本内 hpath，例如 `/concepts/my-page`。不要把笔记本名称拼进路径，也不要在配置里再存一份笔记本名称。
-
-### 配置模板
-
-`~/.siyuan-wiki/config` 不存在时，按用户提供的信息生成：
-
-```toml
-# siyuan-wiki —— 全局配置唯一来源
-SIYUAN_NOTEBOOK_ID="<从 notebook 列表填入>"
-```
-
-## 目录结构
-
-用 MCP `document` 先创建父文档，再创建子文档。创建前用 SQL 按 `box` 和 `hpath` 查询。已存在就不要再 create，同路径再创建会多出一篇路径相同的文档，不会覆盖旧文档：
+知识库按**领域**组织，每个领域一个根目录：
 
 ```text
-audit
-concepts
-references
-synthesis
-comparisons
-contradictions
+/<领域>/
+├── 00-总纲
+├── 10-<分支>/
+└── 90-未决/
 ```
 
-路径分别是 `/audit`、`/concepts`、`/references`、`/synthesis`、`/comparisons`、`/contradictions`。
+- 这里不预建任何目录。目录由 `立项` 在用户批准知识库大纲后创建，见 `domain.md`。
+- `/<领域>` 和 `10-<分支>` 这类目录在思源里也是文档，只当目录用，正文留空，不参与审稿和维护检查。
+- 叶节点文档名以节点序号开头（如 `02-raft 领导者选举`）。没有属性之后，这是认节点的唯一依据。
+- **不要**创建 `concepts/`、`references/`、`synthesis/`、`comparisons/`、`contradictions/`、`audit/` 这类固定分类目录。
+- 不建 MOC、索引页、目录页。定位靠领域目录、文档 hpath 与全文搜索。
+
+## 已有旧结构怎么办
+
+如果笔记本里已经存在旧的知识库目录（例如 `concepts/`），**不要删、不要改名、不要批量改造**。新的领域目录与之并存；`maintain.md` 的"非本契约页面"检查只报告它们的数量，不提议迁移。
+
+早期的批注面板会写 `/audit/` 下的页面。该功能已经移除，这些页面与本契约无关：不读、不改、不删，维护时直接排除。
 
 ## 验证
 
@@ -51,5 +48,14 @@ contradictions
 - 用 MCP `sql` 执行下面的语句，应能返回文档：
 
 ```sql
-SELECT id, hpath FROM blocks WHERE box='$SIYUAN_NOTEBOOK_ID' AND type='d' LIMIT 20
+SELECT id, hpath FROM blocks WHERE box='<目标笔记本 ID>' AND type='d' LIMIT 20
 ```
+
+- 列出已有领域（新库为空是正常的）：
+
+```sql
+SELECT id, hpath FROM blocks
+WHERE box='<目标笔记本 ID>' AND type='d' AND hpath LIKE '/%/%' LIMIT 300
+```
+
+查回后按 hpath 第一段分组，含 `00-总纲` 的一级目录就是领域。

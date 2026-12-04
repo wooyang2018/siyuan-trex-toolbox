@@ -14,15 +14,15 @@
 |---|---|
 | 上游仓库 | `E:\Workspace\Developing\my-trex-skills` |
 | 上游路径 | `plugins/siyuan-skills/skills` |
-| 同步时上游 commit | `3e28bf8`（2026-12-01） |
-| 同步日期 | 2026-12-01 |
+| 同步时上游 commit | `58eddf0`（2026-12-04） |
+| 同步日期 | 2026-12-04 |
 
 ## vendor 快照内容
 
 | 技能 | 用途 |
 |---|---|
 | `siyuan-markup` | 思源专有标记、块引用、SQL、Excalidraw |
-| `siyuan-knowledge` | 编译型知识库的初始化 / 摄取 / 查询 / 审计 / 维护 |
+| `siyuan-knowledge` | 学习型知识库的立项 / 摄取 / 审稿 / 查询 / 维护（含 `evals/` 试讲用例） |
 | `siyuan-flashcard` | 重点知识沉淀与 L1–L4 闪卡注册 |
 
 ## 规则
