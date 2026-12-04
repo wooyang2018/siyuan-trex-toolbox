@@ -46,7 +46,6 @@
   },
   "dependencies": {
     "@frostime/siyuan-plugin-kits": "^1.5.14",
-    "@frostime/solid-signal-ref": "^2.1.0",
-    "zod": "^3.23.0"
+    "@frostime/solid-signal-ref": "^2.1.0"
   }
 }

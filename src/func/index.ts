@@ -18,14 +18,13 @@ import * as tp from './typography';
 import * as cv from './convert-inline';
 import * as ii from './insert-index';
 import * as ab from './dsh-bridge';
-import * as an from './audit-note/module';
 import * as srs from './srs/module';
 import * as oe from './oembed';
 import * as tts from './tts/module';
 import * as pomodoro from './pomodoro'
 
 /** 可切换的功能模块列表 */
-const _ModulesToEnable: IFuncModule[] = [mw, dft, dc, ws, atl, rn, tp, cv, ii, ab, an, srs, oe, tts, pomodoro];
+const _ModulesToEnable: IFuncModule[] = [mw, dft, dc, ws, atl, rn, tp, cv, ii, ab, srs, oe, tts, pomodoro];
 
 /** 始终启用的功能模块列表 */
 const _ModulesAlwaysEnable: IFuncModule[] = [li, pi, bq];
