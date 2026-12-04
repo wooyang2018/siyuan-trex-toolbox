@@ -39,21 +39,16 @@ export async function startSession(scope: ReviewScope): Promise<StartResult> {
         collection = await collectScopeCards(scope);
     } catch (error) {
         console.error('[SRS] collectScopeCards failed:', error);
-        return {
-            empty: 'error',
-            message: `读取闪卡失败：${errorMessage(error)}`,
-        };
+        return { message: `读取闪卡失败：${errorMessage(error)}` };
     }
 
     if (collection.cards.length === 0) {
         if (collection.orphanCount > 0) {
             return {
-                empty: 'orphans',
                 message: `本页有 ${collection.orphanCount} 张卡片属性指向已删除或不存在的牌组，未参与复习。请用 siyuan-flashcard 重新确认牌组并注册。`,
             };
         }
         return {
-            empty: 'no-cards',
             message:
                 scope.kind === 'due'
                     ? '今日没有到期卡片。'
@@ -68,10 +63,7 @@ export async function startSession(scope: ReviewScope): Promise<StartResult> {
         const dueIds = new Set(buildDueQueue(cards, settings, today));
         cards = cards.filter((card) => dueIds.has(card.id));
         if (cards.length === 0) {
-            return {
-                empty: 'cap',
-                message: '今日复习额度已用完，可在设置里调整新卡/复习上限。',
-            };
+            return { message: '今日复习额度已用完，可在设置里调整新卡/复习上限。' };
         }
     }
 
@@ -79,11 +71,9 @@ export async function startSession(scope: ReviewScope): Promise<StartResult> {
         scope,
         cards,
         currentIndex: 0,
-        revealed: false,
         startTime: Date.now(),
         reviewedCount: 0,
         correctCount: 0,
-        skippedCount: 0,
         ratingCounts: { 1: 0, 2: 0, 3: 0, 4: 0 },
     };
     setStore({ session, summary: null });
@@ -95,15 +85,7 @@ export function getCurrentCardData(): CardRenderData | null {
     if (!session) return null;
     const card = session.cards[session.currentIndex];
     if (!card) return null;
-    return { card, display: getCardDisplay(card), isRevealed: session.revealed };
-}
-
-export function revealCard(): void {
-    setStore(
-        produce((state) => {
-            if (state.session) state.session.revealed = true;
-        }),
-    );
+    return { card, display: getCardDisplay(card) };
 }
 
 export async function rateCard(
@@ -137,7 +119,6 @@ export async function rateCard(
             state.session.ratingCounts[rating]++;
             if (isCorrect) state.session.correctCount++;
             state.session.currentIndex++;
-            state.session.revealed = false;
         }),
     );
 
@@ -158,9 +139,7 @@ export async function skipCard(): Promise<CardRenderData | null> {
     setStore(
         produce((state) => {
             if (!state.session) return;
-            state.session.skippedCount++;
             state.session.currentIndex++;
-            state.session.revealed = false;
         }),
     );
 
@@ -174,15 +153,8 @@ export async function skipCard(): Promise<CardRenderData | null> {
 export function getReviewStats(): ReviewStats | null {
     const session = store.session;
     if (!session) return null;
-    const total = session.cards.length;
     return {
-        total,
-        reviewed: session.reviewedCount,
-        correct: session.correctCount,
-        skipped: session.skippedCount,
-        remaining: total - session.currentIndex,
-        elapsedTime: Date.now() - session.startTime,
-        progress: total ? session.currentIndex / total : 0,
+        total: session.cards.length,
         currentIndex: session.currentIndex,
     };
 }
@@ -207,18 +179,10 @@ function createSummary(session: ReviewSession): ReviewSummaryData {
         ? session.correctCount / session.reviewedCount
         : 0;
     return {
-        total: session.cards.length,
         reviewed: session.reviewedCount,
-        correct: session.correctCount,
-        skipped: session.skippedCount,
-        remaining: Math.max(0, session.cards.length - session.currentIndex),
-        elapsedTime,
-        progress: session.cards.length
-            ? Math.min(1, session.currentIndex / session.cards.length)
-            : 0,
-        ratingCounts: { ...session.ratingCounts },
         accuracy,
-        currentIndex: session.currentIndex,
+        elapsedTime,
+        ratingCounts: { ...session.ratingCounts },
     };
 }
 

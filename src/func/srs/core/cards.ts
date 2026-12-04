@@ -18,8 +18,6 @@ import { inferCardLevel, inferCardType } from './card-type';
 
 interface BlockRow {
     id: string;
-    root_id?: string;
-    rootID?: string;
     content?: string;
     markdown?: string;
 }
@@ -44,18 +42,14 @@ interface NativeRow {
     lapses?: number;
     state?: string | number;
     lastReview?: string | number;
-    created?: string | number;
     updated?: string | number;
     content?: string;
     markdown?: string;
-    rootID?: string;
-    root_id?: string;
     ial?: Record<string, string> | null;
 }
 
-export interface ScopeCollection {
+interface ScopeCollection {
     cards: SRSCard[];
-    label: string;
     /** Blocks carrying custom-riff-decks but no live native card. */
     orphanCount: number;
 }
@@ -70,9 +64,7 @@ export async function collectScopeCards(scope: ReviewScope): Promise<ScopeCollec
         scope.kind === 'document'
             ? await loadDocumentCandidates(scope.id)
             : await loadBlockCandidates(scope.id);
-    const label =
-        scope.kind === 'document' ? await loadDocumentTitle(scope.id) : '本块';
-    return buildFromCandidates(rows, label);
+    return buildFromCandidates(rows);
 }
 
 /**
@@ -89,16 +81,12 @@ export async function refreshCardSchedule(card: SRSCard): Promise<SRSCard | null
         ...card,
         cardId: String(row.riffCardID ?? row.cardID ?? card.cardId),
         ...schedule,
-        updatedAt: Date.now(),
     };
 }
 
-async function buildFromCandidates(
-    rows: BlockRow[],
-    label: string,
-): Promise<ScopeCollection> {
+async function buildFromCandidates(rows: BlockRow[]): Promise<ScopeCollection> {
     const candidates = uniqueById(rows);
-    if (candidates.length === 0) return { cards: [], label, orphanCount: 0 };
+    if (candidates.length === 0) return { cards: [], orphanCount: 0 };
 
     const blockIds = candidates.map((row) => row.id);
     const deckByBlock = await loadDeckAttrs(blockIds);
@@ -118,13 +106,13 @@ async function buildFromCandidates(
     }
 
     sortCards(cards);
-    return { cards, label, orphanCount: candidates.length - cards.length };
+    return { cards, orphanCount: candidates.length - cards.length };
 }
 
 async function collectDueCards(): Promise<ScopeCollection> {
     const rows = (await getRiffDueCards('')) as NativeRow[];
     const blockIds = uniqueStrings(rows.map(getBlockId));
-    if (blockIds.length === 0) return { cards: [], label: '今日到期', orphanCount: 0 };
+    if (blockIds.length === 0) return { cards: [], orphanCount: 0 };
 
     const [blocks, deckByBlock] = await Promise.all([
         loadBlocks(blockIds),
@@ -140,13 +128,12 @@ async function collectDueCards(): Promise<ScopeCollection> {
         if (!deckId) continue;
         const markdown = await resolveMarkdown({
             id: blockId,
-            root_id: block?.root_id,
             content: block?.content,
             markdown: block?.markdown ?? row.markdown,
         });
         if (!markdown) continue;
         const card = buildCard(
-            { id: blockId, root_id: block?.root_id, content: block?.content },
+            { id: blockId, content: block?.content },
             row,
             markdown,
             deckId,
@@ -155,12 +142,12 @@ async function collectDueCards(): Promise<ScopeCollection> {
     }
 
     sortCards(cards);
-    return { cards, label: '今日到期', orphanCount: 0 };
+    return { cards, orphanCount: 0 };
 }
 
 async function loadDocumentCandidates(docId: string): Promise<BlockRow[]> {
     return sql(
-        `SELECT DISTINCT b.id, b.root_id, b.content, b.markdown
+        `SELECT DISTINCT b.id, b.content, b.markdown
          FROM blocks b
          JOIN attributes a ON a.block_id = b.id AND a.name = 'custom-riff-decks'
          WHERE b.root_id = ${quote(docId)} AND a.value != ''
@@ -175,7 +162,7 @@ async function loadBlockCandidates(blockId: string): Promise<BlockRow[]> {
              UNION ALL
              SELECT b.id FROM blocks b JOIN sub s ON b.parent_id = s.id
          )
-         SELECT DISTINCT b.id, b.root_id, b.content, b.markdown
+         SELECT DISTINCT b.id, b.content, b.markdown
          FROM blocks b
          JOIN sub ON sub.id = b.id
          JOIN attributes a ON a.block_id = b.id AND a.name = 'custom-riff-decks'
@@ -184,24 +171,12 @@ async function loadBlockCandidates(blockId: string): Promise<BlockRow[]> {
     );
 }
 
-async function loadDocumentTitle(docId: string): Promise<string> {
-    try {
-        const rows = await sql(
-            `SELECT content FROM blocks WHERE id = ${quote(docId)} LIMIT 1`,
-        );
-        return String(rows?.[0]?.content || '本篇');
-    } catch (error) {
-        console.error('[SRS] loadDocumentTitle failed:', error);
-        return '本篇';
-    }
-}
-
 async function loadBlocks(blockIds: string[]): Promise<Map<string, BlockRow>> {
     const blocks = new Map<string, BlockRow>();
     for (const chunkIds of chunk(blockIds, CHUNK_SIZE)) {
         const ids = chunkIds.map(quote).join(',');
         const rows = await sql(
-            `SELECT id, root_id, content, markdown FROM blocks WHERE id IN (${ids}) LIMIT ${chunkIds.length}`,
+            `SELECT id, content, markdown FROM blocks WHERE id IN (${ids}) LIMIT ${chunkIds.length}`,
         );
         for (const row of rows ?? []) blocks.set(row.id, row as BlockRow);
     }
@@ -269,12 +244,10 @@ function buildCard(
         id: `${deckId}${CARD_ID_SEPARATOR}${block.id}`,
         cardId: String(row.riffCardID ?? row.cardID ?? ''),
         blockId: block.id,
-        rootId: String(block.root_id || row.rootID || row.root_id || ''),
         type: inferCardType(markdown),
         level: inferCardLevel(markdown) ?? undefined,
         deckId,
-        front: markdown,
-        back: markdown,
+        markdown,
         ...schedule,
     };
 }
@@ -282,25 +255,23 @@ function buildCard(
 function readSchedule(
     row: NativeRow,
     fallback?: SRSCard,
-): Pick<SRSCard, 'lastReview' | 'nextReview' | 'reps' | 'lapses' | 'state' | 'createdAt' | 'updatedAt'> {
+): Pick<SRSCard, 'lastReview' | 'nextReview' | 'reps' | 'lapses' | 'state'> {
+    // 到期端点把调度字段平铺在卡对象上，牌组列表端点嵌在 riffCard 下。
     const rc = row.riffCard ?? row;
     const now = Date.now();
-    const createdAt =
-        parseNativeTime(row.created) ?? fallback?.createdAt ?? now;
-    const updatedAt =
-        parseNativeTime(row.updated) ?? fallback?.updatedAt ?? createdAt;
     const reps = Number(rc.reps ?? row.reps ?? fallback?.reps ?? 0) || 0;
     const lapses = Number(rc.lapses ?? row.lapses ?? fallback?.lapses ?? 0) || 0;
     const nextReview =
         parseNativeTime(rc.due ?? row.due) ?? fallback?.nextReview ?? now;
+    // 解不出来的时间戳会落到负值，那个值会被 isCardDue 读成「很久以前复习过」。
     const lastReview = Math.max(
         0,
         parseNativeTime(rc.lastReview) ??
             fallback?.lastReview ??
-            (reps > 0 ? updatedAt : 0),
+            (reps > 0 ? parseNativeTime(row.updated) ?? now : 0),
     );
     const state = normalizeState(rc.state ?? row.state, reps);
-    return { lastReview, nextReview, reps, lapses, state, createdAt, updatedAt };
+    return { lastReview, nextReview, reps, lapses, state };
 }
 
 function getBlockId(row: NativeRow): string {

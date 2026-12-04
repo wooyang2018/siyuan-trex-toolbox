@@ -9,6 +9,16 @@ import type FMiscPlugin from '@/index';
 import { DEFAULT_SRS_SETTINGS, type SRSSettings } from '@/types/srs';
 import { initReviewLog, setPlugin } from './review-log';
 
+/**
+ * 每项设置允许的范围。定义在这里，加载路径（`applySettings`）与设置面板的
+ * `set` 都从它取值 —— 之前同一组上下限写在三个地方，改一处就漏掉另两处。
+ */
+export const SRS_SETTING_BOUNDS = {
+    newPerDay: { min: 1, max: 200 },
+    reviewsPerDay: { min: 1, max: 1000 },
+    dayStartHour: { min: 0, max: 23 },
+} as const satisfies Record<keyof SRSSettings, { min: number; max: number }>;
+
 let settings: SRSSettings = { ...DEFAULT_SRS_SETTINGS };
 let coreLoaded = false;
 
@@ -20,16 +30,34 @@ export function updateSetting<K extends keyof SRSSettings>(
     key: K,
     value: SRSSettings[K],
 ): void {
-    settings = { ...settings, [key]: value };
+    settings = { ...settings, [key]: clampSetting(key, value) };
 }
 
 export function applySettings(values?: Partial<Record<keyof SRSSettings, unknown>>): void {
     if (!values) return;
     settings = {
-        newPerDay: normalizeNumber(values.newPerDay, settings.newPerDay, 1, 200),
-        reviewsPerDay: normalizeNumber(values.reviewsPerDay, settings.reviewsPerDay, 1, 1000),
-        dayStartHour: normalizeNumber(values.dayStartHour, settings.dayStartHour, 0, 23),
+        newPerDay: clampSetting('newPerDay', values.newPerDay, settings.newPerDay),
+        reviewsPerDay: clampSetting(
+            'reviewsPerDay',
+            values.reviewsPerDay,
+            settings.reviewsPerDay,
+        ),
+        dayStartHour: clampSetting('dayStartHour', values.dayStartHour, settings.dayStartHour),
     };
+}
+
+/** Clamp to the key's declared range; non-numeric input keeps the fallback. */
+export function clampSetting<K extends keyof SRSSettings>(
+    key: K,
+    value: unknown,
+    fallback?: number,
+): SRSSettings[K] {
+    const numeric = Number(value);
+    const bounds = SRS_SETTING_BOUNDS[key];
+    if (!Number.isFinite(numeric)) {
+        return (fallback ?? settings[key]) as SRSSettings[K];
+    }
+    return Math.min(bounds.max, Math.max(bounds.min, Math.round(numeric))) as SRSSettings[K];
 }
 
 export async function load(plugin: FMiscPlugin): Promise<void> {
@@ -50,15 +78,4 @@ export function unload(): void {
     if (!coreLoaded) return;
     coreLoaded = false;
     console.debug('[SRS-Core] module unloaded');
-}
-
-function normalizeNumber(
-    value: unknown,
-    fallback: number,
-    min: number,
-    max: number,
-): number {
-    const numeric = Number(value);
-    if (!Number.isFinite(numeric)) return fallback;
-    return Math.min(max, Math.max(min, Math.round(numeric)));
 }

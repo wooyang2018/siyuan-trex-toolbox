@@ -24,9 +24,7 @@
 
 import type { CardLevel, CardType } from '@/types/srs';
 
-export type InferredCardType = CardType;
-
-export function inferCardType(markdown: string): InferredCardType {
+export function inferCardType(markdown: string): CardType {
     if (/【单选题】/.test(markdown)) return 'single-choice';
     if (/【多选题】/.test(markdown)) return 'multi-choice';
     if (/==.+?==/.test(markdown)) return 'cloze';

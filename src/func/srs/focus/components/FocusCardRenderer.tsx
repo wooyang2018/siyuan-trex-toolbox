@@ -35,7 +35,7 @@ export function FocusCardRenderer(props: {
     data: CardRenderData;
     phase: () => string;
     onReveal: (wasCorrect?: boolean) => void;
-    onRate: (rating: number, wasCorrect?: boolean) => void;
+    onRate: (rating: number) => void;
     animationClass: string;
 }) {
     const [selectedOptions, setSelectedOptions] = createSignal<Set<string>>(new Set());
@@ -57,16 +57,11 @@ export function FocusCardRenderer(props: {
     const phase = () => props.phase();
 
     const question = () => {
-        const raw = display().question || props.data.card.front;
-        return type() === 'cloze' ? formatClozeQuestion(raw) : formatDisplayText(raw);
+        const text = display().question;
+        return type() === 'cloze' ? formatClozeQuestion(text) : formatDisplayText(text);
     };
 
-    const answer = () => {
-        if (display().answer) return formatDisplayText(display().answer);
-        if (props.data.card.back && props.data.card.back !== props.data.card.front)
-            return formatDisplayText(props.data.card.back);
-        return '';
-    };
+    const answer = () => formatDisplayText(display().answer);
 
     const isChoice = () => type() === 'single-choice' || type() === 'multi-choice';
 

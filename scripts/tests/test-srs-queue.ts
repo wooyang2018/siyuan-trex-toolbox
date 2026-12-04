@@ -47,18 +47,14 @@ function card(overrides: Partial<SRSCard> = {}): SRSCard {
         id,
         cardId: `riff-${id}`,
         blockId: `block-${id}`,
-        rootId: `root-${id}`,
         type: 'qa',
         deckId: 'deck',
-        front: 'front',
-        back: 'back',
+        markdown: 'front',
         lastReview: 0,
         nextReview: now,
         reps: 0,
         lapses: 0,
         state: 'new',
-        createdAt: now,
-        updatedAt: now,
         ...overrides,
     };
 }
@@ -80,6 +76,16 @@ eq(
     '未来时间不到期',
     isCardDue(dueReview('future', Date.now() + 3600_000), 4),
     false,
+);
+// lastReview 被钳到 0 的 learning 卡（解不出原生时间戳时的兜底）必须仍算到期。
+// 「0」表示从未复习，不能读成「很久以前复习过」而跳过。
+eq(
+    'lastReview 为 0 的 learning 卡仍到期',
+    isCardDue(
+        card({ state: 'learning', nextReview: Date.now() - 1000, lastReview: 0, reps: 1 }),
+        4,
+    ),
+    true,
 );
 
 console.log('\n\x1b[1m每日上限\x1b[0m');

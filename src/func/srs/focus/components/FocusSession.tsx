@@ -6,7 +6,6 @@ import { FocusSummary } from './FocusSummary';
 import {
     startSession,
     getCurrentCardData,
-    revealCard,
     rateCard,
     skipCard,
     getReviewStats,
@@ -30,13 +29,13 @@ export function FocusSession(props: { scope: ReviewScope; onClose: () => void })
     const [summary, setSummary] = createSignal<ReviewSummaryData | null>(null);
     const [emptyMessage, setEmptyMessage] = createSignal<string | null>(null);
     const [loading, setLoading] = createSignal(true);
-    const [tick, setTick] = createSignal(0);
     const [animationClass, setAnimationClass] = createSignal('srs-slide-in-right');
     const [lastWasCorrect, setLastWasCorrect] = createSignal<boolean | undefined>(undefined);
 
+    // 进度只由 total 与 currentIndex 决定，两者都不随时间变 —— 所以这里不需要
+    // 秒级 tick 触发重算。计时显示在结束页，用的是收尾时算好的 elapsedTime。
     const stats = createMemo(() => {
         if (phase() === 'done') return null;
-        tick();
         return getReviewStats();
     });
 
@@ -60,12 +59,7 @@ export function FocusSession(props: { scope: ReviewScope; onClose: () => void })
 
     onMount(prepare);
 
-    let timerId: ReturnType<typeof setInterval> | null = null;
-    onMount(() => {
-        timerId = setInterval(() => setTick((value) => value + 1), 1000);
-    });
     onCleanup(() => {
-        if (timerId) clearInterval(timerId);
         discardSession();
     });
 
@@ -83,15 +77,14 @@ export function FocusSession(props: { scope: ReviewScope; onClose: () => void })
 
     const handleReveal = (wasCorrect?: boolean) => {
         setLastWasCorrect(wasCorrect);
-        revealCard();
         setCardData(getCurrentCardData());
         setPhase('answer');
     };
 
-    const handleRate = async (rating: number, wasCorrect?: boolean) => {
+    const handleRate = async (rating: number) => {
         setPhase('rating');
         try {
-            const next = await rateCard(rating as Rating, wasCorrect ?? lastWasCorrect());
+            const next = await rateCard(rating as Rating, lastWasCorrect());
             if (!next) {
                 finish();
                 return;
@@ -158,7 +151,7 @@ export function FocusSession(props: { scope: ReviewScope; onClose: () => void })
             case '4':
                 if (phase() === 'answer') {
                     event.preventDefault();
-                    void handleRate(Number(event.key), lastWasCorrect());
+                    void handleRate(Number(event.key));
                 }
                 break;
             case 'Escape':

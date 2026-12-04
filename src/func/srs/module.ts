@@ -2,9 +2,9 @@ import type FMiscPlugin from '@/index';
 import { showMessage } from 'siyuan';
 import { getActiveDoc } from '@frostime/siyuan-plugin-kits';
 import { solidDialog } from '@/libs/dialog';
-import { load as initCore, unload as unloadCore, getSettings, updateSetting, applySettings } from './core/module';
+import { load as initCore, unload as unloadCore, SRS_SETTING_BOUNDS, getSettings, updateSetting, applySettings } from './core/module';
 import { FocusSession } from './focus/components/FocusSession';
-import type { ReviewScope } from '@/types/srs';
+import type { ReviewScope, SRSSettings } from '@/types/srs';
 import './core/index.scss';
 import './focus/index.scss';
 
@@ -14,28 +14,18 @@ export let enabled = false;
 export const category: SettingCategory = 'toggles';
 export const toggleGroup: ToggleGroup = 'learning';
 
-const numberItem = (
-    key: 'newPerDay' | 'reviewsPerDay' | 'dayStartHour',
-    title: string,
-    description: string,
-    min: number,
-    max: number,
-) => ({
-    key,
-    type: 'number' as const,
-    title,
-    description,
-    get: () => getSettings()[key],
-    set: (value: any) => {
-        const numeric = Number(value);
-        updateSetting(
-            key,
-            Number.isFinite(numeric)
-                ? Math.min(max, Math.max(min, Math.round(numeric)))
-                : getSettings()[key],
-        );
-    },
-});
+const numberItem = (key: keyof SRSSettings, title: string, description: string) => {
+    const { min, max } = SRS_SETTING_BOUNDS[key];
+    return {
+        key,
+        type: 'number' as const,
+        title,
+        description,
+        number: { min, max, step: 1 },
+        get: () => getSettings()[key],
+        set: (value: any) => updateSetting(key, value as any),
+    };
+};
 
 export const declareSetting = {
     title: '闪卡复习',
@@ -45,9 +35,9 @@ export const declareSetting = {
     configLoad: (values: Record<string, any>) => applySettings(values ?? {}),
     configDump: () => ({ ...getSettings() }),
     configs: [
-        numberItem('newPerDay', '每日新卡上限', '仅约束「今日到期」队列；按页/块即时练不占额度。', 1, 200),
-        numberItem('reviewsPerDay', '每日复习上限', '仅约束「今日到期」队列；按页/块即时练不占额度。', 1, 1000),
-        numberItem('dayStartHour', '每日起始小时', '跨零点学习时用来划分“今天”，默认 4 点。', 0, 23),
+        numberItem('newPerDay', '每日新卡上限', '仅约束「今日到期」队列；按页/块即时练不占额度。'),
+        numberItem('reviewsPerDay', '每日复习上限', '仅约束「今日到期」队列；按页/块即时练不占额度。'),
+        numberItem('dayStartHour', '每日起始小时', '跨零点学习时用来划分“今天”，默认 4 点。'),
     ],
 };
 

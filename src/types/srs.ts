@@ -29,19 +29,16 @@ export interface SRSCard {
     /** Native riffcard ID (riffCardID), required by reviewRiffCard. */
     cardId: string;
     blockId: string;
-    rootId: string;
     type: CardType;
     level?: CardLevel;
     deckId: string;
-    front: string;
-    back: string;
+    /** The card's own kramdown; the single source for both faces. */
+    markdown: string;
     lastReview: number; // timestamp ms
     nextReview: number; // timestamp ms
     reps: number;
     lapses: number;
     state: CardState;
-    createdAt: number;
-    updatedAt: number;
 }
 
 /** Daily caps. Only the due queue enforces them. */
