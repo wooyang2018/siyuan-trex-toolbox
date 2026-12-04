@@ -155,16 +155,15 @@ siyuan-trex-toolbox/
 │   ├── types/             # 类型定义
 │   ├── api/               # API封装
 │   └── index.ts           # 入口文件
-├── dsh-bundle/            # DeepSeek Harness 插件包（MCP 连接 + 思源技能 + 复习工具 + Web 地址发布）
-│   ├── cordis.patch.yml        # 注入五行：siyuan-mcp / 技能提供者 / siyuan-web-url / siyuan-review / siyuan-reference
+├── dsh-bundle/            # DeepSeek Harness 插件包（MCP 连接 + 思源技能 + 引用读法约定 + Web 地址发布）
+│   ├── cordis.patch.yml        # 注入四行：siyuan-mcp / 技能提供者 / siyuan-web-url / siyuan-reference
 │   ├── index.js                # siyuan-web-url 行：把带 token 的地址写到 ~/.dsh/
-│   ├── siyuan-api.js           # 内核 HTTP 客户端（复习工具与后续审计共用，token 不外泄）
-│   ├── review/                 # 复习工具：siyuan_deck / siyuan_cards / siyuan_review
-│   ├── reference/              # 块引用的读法约定（systemPrompt section）
+│   ├── reference/              # 块引用的读法约定（systemPrompt section；纯提示，不碰数据）
 │   ├── skills/                 # siyuan-markup / siyuan-knowledge / siyuan-flashcard
 │   ├── VENDOR.md               # 技能快照的来源与人工同步步骤
 │   └── docs/DETAIL.md          # 插件详情页文案
 ├── specs/                 # 跨 agent 的设计规格（每条轨道一份，可直接当任务书）
+├── docs/recipes/          # 用思源 MCP 的 http_request 直接调内核 API 的配方
 ├── public/                # 静态资源
 ├── scripts/
 │   ├── build/                  # 构建与安装
@@ -177,9 +176,12 @@ siyuan-trex-toolbox/
 │   ├── dev/                    # 开发辅助
 │   │   ├── debug-siyuan.mjs    # 命令行探查思源 API（不依赖插件 UI）
 │   │   └── update_version.js   # 改版本号
-│   ├── tools/                  # 运维脚本（无 npm 入口，手工运行）
+│   ├── tools/                  # 运维/分析脚本（无 npm 入口，手工运行）
 │   │   ├── siyuan_proxy.py     # 反向代理，让远程客户端够到本机内核
-│   │   └── remote_install.sh   # 走 HTTP API 把 dist/ 装到远端思源
+│   │   ├── remote_install.sh   # 走 HTTP API 把 dist/ 装到远端思源
+│   │   ├── riff-due.mjs        # 只读：汇总闪卡到期负载、状态分布与风险卡
+│   │   ├── doc-diff.mjs        # 只读：取文档两个快照版本并输出统一 diff
+│   │   └── lib/siyuan-http.mjs # 上面两个脚本共用的只读内核 HTTP 客户端
 │   ├── tests/                  # 纯逻辑单测（node --experimental-strip-types）
 │   └── e2e/                    # 真实宿主端到端（headless Chrome + CDP）
 ├── AGENTS.md              # 给自动化协作者的约束与已知坑
@@ -258,7 +260,7 @@ $j.dshAppPath = ''
 
 #### 运维脚本
 
-`scripts/tools/` 下两个脚本没有 npm 入口，按需手工运行：
+`scripts/tools/` 下的脚本没有 npm 入口，按需手工运行：
 
 **`siyuan_proxy.py`** —— 零依赖反向代理，把本机内核（`127.0.0.1:6806`）暴露到
 `0.0.0.0:26806`，供远程客户端（如 `siyuan-sisyphus` CLI）在 6806 被防火墙挡住时访问。
@@ -279,6 +281,30 @@ SIYUAN_API=http://192.0.2.10:6806 SIYUAN_TOKEN=<token> \
 ```
 
 需要先 `pnpm build` 产出 `dist/`。脚本会核对入口文件与启用状态，结束前在思源里推一条提示。
+
+**`riff-due.mjs`** —— 只读：汇总闪卡到期负载。按牌组给出卡数、到期数、`state` 分布、
+逾期分桶（今天 / 1–7 天 / 7 天+）、风险最高的几张卡（`lapses` 降序）。
+
+```bash
+node scripts/tools/riff-due.mjs                 # 人类可读表格
+node scripts/tools/riff-due.mjs --json          # 结构化输出
+node scripts/tools/riff-due.mjs --scope notebook --id <笔记本ID> --top 5
+```
+
+**`doc-diff.mjs`** —— 只读：取文档在 repo 快照里的两个版本，输出统一 diff。
+走 `getRepoDocHistory` + `openRepoSnapshotFile`，把块级 HTML 转成文本再比
+（历史版本那几个端点要未文档化的 `created` 参数，实测构造不出来）。
+
+```bash
+node scripts/tools/doc-diff.mjs --doc <文档ID>
+node scripts/tools/doc-diff.mjs --left <fileID> --right <fileID> --json
+```
+
+两个脚本共用 [`scripts/tools/lib/siyuan-http.mjs`](scripts/tools/lib/siyuan-http.mjs)：
+**默认只读**（白名单外的端点直接抛 `read-only`），未知路由的空 200 当错误，
+token 不进任何输出。它们只依赖 Node 与内核 HTTP，所以 Claude Code 里同样能跑；
+用 `mcp__siyuan__http_request` 手工调对应接口的写法见
+[docs/recipes/siyuan-mcp-http.md](docs/recipes/siyuan-mcp-http.md)。
 
 #### 同步 DSH 技能
 
