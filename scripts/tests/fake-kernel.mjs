@@ -39,6 +39,8 @@ export async function startFakeKernel({ token = '', delayMs = 0 } = {}) {
     const calls = []
     /** 用例可覆盖任意端点的应答 */
     const responders = new Map()
+    /** 用例可让某端点返回裸文本（模拟未知路由的「200 + 空 body」） */
+    const rawReplies = new Map()
     let delay = delayMs
     let requiredToken = token
 
@@ -62,6 +64,17 @@ export async function startFakeKernel({ token = '', delayMs = 0 } = {}) {
             }
 
             const responder = responders.get(api)
+            if (rawReplies.has(api)) {
+                const raw = rawReplies.get(api)
+                const send = () => {
+                    res.statusCode = raw.status ?? 200
+                    res.setHeader('content-type', raw.contentType ?? 'text/plain')
+                    res.end(raw.body ?? '')
+                }
+                if (delay > 0) setTimeout(send, delay)
+                else send()
+                return
+            }
             const answer = responder
                 ? responder(body)
                 : { code: 0, data: EMPTY_DATA[api] ?? {} }
@@ -83,6 +96,10 @@ export async function startFakeKernel({ token = '', delayMs = 0 } = {}) {
         fail(api, { code = 1, msg = 'kernel failed' } = {}) {
             responders.set(api, () => ({ code, msg }))
         },
+        /** 让某端点返回裸文本/空 body（模拟未知路由：200 + 空） */
+        raw(api, { status = 200, body = '', contentType = 'text/plain' } = {}) {
+            rawReplies.set(api, { status, body, contentType })
+        },
         /** 改延迟与鉴权要求，测超时/401 时用 */
         configure({ delayMs: nextDelay, token: nextToken } = {}) {
             if (nextDelay !== undefined) delay = nextDelay
@@ -91,6 +108,7 @@ export async function startFakeKernel({ token = '', delayMs = 0 } = {}) {
         reset() {
             calls.length = 0
             responders.clear()
+            rawReplies.clear()
             delay = delayMs
             requiredToken = token
         },
