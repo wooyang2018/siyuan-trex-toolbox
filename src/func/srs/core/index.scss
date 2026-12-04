@@ -1,30 +1,23 @@
-/* Unified SRS design system — four-color system + dual-mode architecture */
+/* SRS 设计令牌 + 复习会话与卡片徽标共用的基础样式。 */
 :root {
-    /* Four-color design system (Decision 10) */
+    /* 四个核心颜色 */
     --srs-primary: #2563EB;
-    --srs-bg: #F8FAFC;
     --srs-border: #E5E7EB;
     --srs-text: #1F2937;
 
-    /* Focus Mode overrides these to pure white (applied via .srs-focus-root) */
-    --srs-focus-bg: #FFFFFF;
-
-    /* Derived tokens — kept minimal, all derived from the four core colors */
-    --srs-surface: #FFFFFF;
-    --srs-surface-soft: color-mix(in srgb, var(--srs-bg) 90%, var(--srs-primary) 10%);
+    /* 派生令牌，只从上面三个颜色混出来 */
     --srs-text-secondary: color-mix(in srgb, var(--srs-text) 65%, transparent);
     --srs-text-tertiary: color-mix(in srgb, var(--srs-text) 40%, transparent);
 
-    /* Unified two-level radius (Decision: remove 24px large radius) */
+    /* 两级圆角 */
     --srs-radius-sm: 8px;
     --srs-radius-md: 12px;
 
-    /* Motion tokens */
+    /* 动效 */
     --srs-motion-fast: 100ms ease;
     --srs-motion-normal: 200ms ease-out;
-    --srs-motion-mode: 300ms ease;
 
-    /* Semantic colors — kept for rating buttons only */
+    /* 语义色，只给评分按钮和选择题判分用 */
     --srs-success: #22c55e;
     --srs-warning: #f59e0b;
     --srs-error: #ef4444;
@@ -32,32 +25,6 @@
     --srs-rating-hard: #f59e0b;
     --srs-rating-good: #22c55e;
     --srs-rating-easy: #2563EB;
-}
-
-.srs-shell-gradient {
-    width: 100%;
-    height: 100%;
-    box-sizing: border-box;
-    background: var(--srs-bg);
-}
-
-.srs-panel {
-    background: var(--srs-surface);
-    border: 1px solid var(--srs-border);
-    border-radius: var(--srs-radius-md);
-}
-
-.srs-section-title {
-    font-size: 24px;
-    line-height: 1.25;
-    font-weight: 650;
-    color: var(--srs-text);
-    letter-spacing: -0.02em;
-}
-
-.srs-section-subtitle {
-    font-size: 13px;
-    color: var(--srs-text-secondary);
 }
 
 .srs-progress-track {
@@ -75,61 +42,10 @@
     transition: width var(--srs-motion-normal);
 }
 
-.srs-empty-card,
-.srs-loading-card {
-    display: grid;
-    place-items: center;
-    min-height: 220px;
-    padding: 32px;
-    text-align: center;
-    color: var(--srs-text-secondary);
-    background: var(--srs-surface-soft);
-    border: 1px dashed var(--srs-border);
-    border-radius: var(--srs-radius-md);
-}
-
-.srs-rating-bar {
-    display: grid;
-    grid-template-columns: repeat(4, minmax(0, 1fr));
-    gap: 10px;
-    padding: 14px;
-
-    .srs-rating-btn {
-        min-height: 56px;
-        border: 1.5px solid;
-        border-radius: var(--srs-radius-sm);
-        font-size: 14px;
-        font-weight: 650;
-        cursor: pointer;
-        transition: background var(--srs-motion-fast);
-        box-shadow: none;
-
-        &:hover { transform: none; filter: none; box-shadow: none; }
-        &:active { transform: none; }
-        &--again { background: color-mix(in srgb, var(--srs-rating-again) 10%, transparent); color: var(--srs-rating-again); border-color: color-mix(in srgb, var(--srs-rating-again) 40%, transparent); }
-        &--hard { background: color-mix(in srgb, var(--srs-rating-hard) 10%, transparent); color: var(--srs-rating-hard); border-color: color-mix(in srgb, var(--srs-rating-hard) 40%, transparent); }
-        &--good { background: color-mix(in srgb, var(--srs-rating-good) 10%, transparent); color: var(--srs-rating-good); border-color: color-mix(in srgb, var(--srs-rating-good) 40%, transparent); }
-        &--easy { background: color-mix(in srgb, var(--srs-rating-easy) 10%, transparent); color: var(--srs-rating-easy); border-color: color-mix(in srgb, var(--srs-rating-easy) 40%, transparent); }
-
-        &:hover { background: color-mix(in srgb, currentColor 16%, transparent); }
-    }
-}
-
-.srs-queue-indicator {
-    display: inline-flex;
-    align-items: center;
-    gap: 8px;
-    padding: 6px 12px;
-    border-radius: 999px;
-    font-size: 12px;
-    font-weight: 650;
-    color: var(--srs-primary);
-    background: color-mix(in srgb, var(--srs-primary) 10%, transparent);
-    border: 1px solid color-mix(in srgb, var(--srs-primary) 24%, transparent);
-
-    .srs-queue-dot { width: 8px; height: 8px; border-radius: 50%; }
-}
-
+/*
+ * `.srs-card-type-badge--<type>` 由 FocusCardRenderer 用模板字符串拼出来，
+ * 四个变体在源码里都不是字面量 —— 删任何一条都会让对应题型失去配色。
+ */
 .srs-card-type-badge {
     display: inline-flex;
     align-items: center;
@@ -168,39 +84,4 @@
     border-radius: 999px;
     background: color-mix(in srgb, currentColor 15%, transparent);
     font-size: 12px;
-}
-
-.srs-mode-router {
-    width: 100%;
-    height: 100%;
-    box-sizing: border-box;
-}
-
-.srs-mode-router--transitioning {
-    opacity: 0.6;
-    transition: opacity 150ms ease;
-}
-
-/* Focus Mode root must fill the entire dialog area */
-.srs-focus-root {
-    width: 100%;
-    height: 100%;
-    box-sizing: border-box;
-    background: #FFFFFF;
-}
-
-@media (max-width: 768px) {
-    .srs-rating-bar { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-}
-
-@media (prefers-reduced-motion: reduce) {
-    *, *::before, *::after {
-        transition-duration: 0.01ms !important;
-        animation-duration: 0.01ms !important;
-        animation-iteration-count: 1 !important;
-    }
-}
-
-@media (pointer: coarse) {
-    /* touch-friendly defaults inherited */
 }

@@ -155,7 +155,8 @@ siyuan-trex-toolbox/
 │   │   ├── keymap.ts           # 快捷键
 │   │   ├── dsh-bridge/         # DSH 侧边栏（Dock / 菜单联动 / 拖拽 / 文本注入 / 自动地址）
 │   │   │   └── settings/       #   设置面板拆出的部分（接入区 / 拖拽载荷 / 诊断文本）
-│   │   └── pomodoro/           # 番茄钟（引擎/存储/浮层/统计）
+│   │   ├── pomodoro/           # 番茄钟（引擎/存储/浮层/统计）
+│   │   └── srs/                # 闪卡复习（按文档/块/到期取卡 + 原生调度写回）
 │   ├── libs/              # 共享组件库
 │   ├── settings/          # 设置界面
 │   ├── types/             # 类型定义
@@ -224,7 +225,7 @@ pnpm run deploy
 #### 测试
 
 ```bash
-# 纯逻辑与 API 单测（12 个文件，不需要思源开着）
+# 纯逻辑与 API 单测（不需要思源开着）
 pnpm test
 
 # 用真实 DSH 跑一遍接入/撤销（隔离的临时 DSH_HOME，不碰 ~/.dsh）

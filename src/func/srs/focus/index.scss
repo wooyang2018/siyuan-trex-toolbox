@@ -6,7 +6,6 @@
  * ============================================================ */
 
 .srs-focus-root {
-    --srs-bg: #FFFFFF;
     width: 100%;
     height: 100%;
     box-sizing: border-box;
@@ -112,30 +111,6 @@
     margin-bottom: 24px;
     white-space: pre-wrap;
     word-break: break-word;
-}
-
-.srs-focus-card-hint {
-    padding: 16px 20px;
-    background: color-mix(in srgb, var(--srs-primary) 5%, #FFFFFF);
-    border-left: 3px solid var(--srs-primary);
-    border-radius: var(--srs-radius-sm);
-    margin-bottom: 24px;
-
-    &__label {
-        font-size: 12px;
-        font-weight: 700;
-        color: var(--srs-primary);
-        margin-bottom: 8px;
-        text-transform: uppercase;
-        letter-spacing: 0.04em;
-    }
-
-    &__content {
-        font-size: 15px;
-        line-height: 1.6;
-        color: var(--srs-text);
-        white-space: pre-wrap;
-    }
 }
 
 .srs-focus-card-back {
@@ -519,23 +494,8 @@
     }
 }
 
-@keyframes srs-slide-in-left {
-    from {
-        opacity: 0;
-        transform: translateX(-24px);
-    }
-    to {
-        opacity: 1;
-        transform: translateX(0);
-    }
-}
-
 .srs-slide-in-right {
     animation: srs-slide-in-right 200ms ease-out;
-}
-
-.srs-slide-in-left {
-    animation: srs-slide-in-left 200ms ease-out;
 }
 
 /* ---- 响应式 ---- */
@@ -563,11 +523,11 @@
 
 /* ---- prefers-reduced-motion 降级 ---- */
 @media (prefers-reduced-motion: reduce) {
-    .srs-slide-in-right,
-    .srs-slide-in-left {
+    .srs-slide-in-right {
         animation: none;
     }
 
+    .srs-progress-fill,
     .srs-focus-phase-btn,
     .srs-focus-rating-btn,
     .srs-focus-option {
