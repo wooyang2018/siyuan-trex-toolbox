@@ -1,3 +1,5 @@
+> 归档说明：该轨道的产物（Host 工具）已于 2026-12-04 撤掉，能力改为内核 HTTP + 脚本。原文保留作为当时的任务书。
+
 # Lane 2：复习工具（`siyuan_review`）
 
 仓库根目录：`E:\Workspace\Developing\siyuan-trex-toolbox`。先读 `specs/learning-loop/SPEC.md`。

@@ -1,3 +1,5 @@
+> 归档说明：本条轨道已并入 `siyuan-agent` 行（`dsh-bundle/agent/`），原文保留作为当时的任务书。`siyuan-reference` 现在是该行内部的提示段常量（`agent/reference.js`），不再单独成行。
+
 # Lane 4：DSH 侧的引用读法约定
 
 仓库根目录：`E:\Workspace\Developing\siyuan-trex-toolbox`。先读 `specs/learning-loop/SPEC.md` 第 4 节。

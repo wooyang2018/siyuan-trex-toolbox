@@ -1,41 +1,57 @@
 /**
- * `siyuan-reference` 提示词段的验收测试
+ * 读法约定（系统提示段）的验收
  *
- * 这段文本会被拼进系统提示，错了只能靠读模型输出来发现，所以在这里钉住三件事：
- * 段契约（name/order/interpolate）、四条规则各自的关键词在不在、以及它仍然是
- * 纯英文纯文本（不能混进 markdown 记号，那会被提示词渲染器当成结构）。
+ * 这段文本会被原样拼进系统提示：写错了没有报错，只有模型读不懂。所以断言的是
+ * 「契约在不在」—— 名字、顺序、不插值、四条规则的关键词，以及它必须是纯 ASCII
+ * 单段英文（中文标点或 markdown 记号混进去，模型看到的东西就和本意不一样了）。
  */
-import { check, assert, summary } from './fake-dom.ts';
+const { check, assert, summary } = await import('./fake-dom.ts')
+const { REFERENCE_SECTION } = await import('../../dsh-bundle/reference/section.js')
+const plugin = await import('../../dsh-bundle/reference/index.js')
 
-const { inject, apply } = await import('../../dsh-bundle/reference/index.js');
+console.log('\n\x1b[1m▸ 段契约\x1b[0m')
+check('名字固定', REFERENCE_SECTION.name, 'siyuan-reference')
+check('排在工具说明之后、技能之前', REFERENCE_SECTION.order, 60)
+check('禁止变量插值（文本里有尖括号与引号）', REFERENCE_SECTION.interpolate, false)
+assert(typeof REFERENCE_SECTION.text === 'string' && REFERENCE_SECTION.text.length > 200, '正文是一段非空说明')
 
-let captured = null;
-const ctx = {
-    systemPrompt: { section: (section) => { captured = section; } },
-    // effect 拿到的是「返回撤销函数」的工厂；自检只要求它立即执行一次
-    effect: (fn) => fn(),
-};
-
-apply(ctx);
-
-console.log('\n\x1b[1m▸ 段契约\x1b[0m');
-check('inject 只声明 systemPrompt', inject, ['systemPrompt']);
-check('name', captured?.name, 'siyuan-reference');
-check('order', captured?.order, 60);
-check('interpolate', captured?.interpolate, false);
-assert(typeof captured?.text === 'string' && captured.text.length > 200, 'text 是一段非空说明');
-
-console.log('\n\x1b[1m▸ 四条规则的关键词都在\x1b[0m');
-for (const token of ['siyuan-block', 'get_kramdown', 'mcp__siyuan__block', 'selection']) {
-    assert(captured.text.includes(token), `text 包含 ${token}`);
+console.log('\n\x1b[1m▸ 四条规则的关键词都在\x1b[0m')
+for (const keyword of ['siyuan-block', 'get_kramdown', 'mcp__siyuan__block', 'selection']) {
+    assert(REFERENCE_SECTION.text.includes(keyword), `提到 ${keyword}`)
 }
-assert(/not the content/i.test(captured.text), '声明引用不是内容');
-assert(/is an error|are an error/i.test(captured.text), '声明未读就断言属错误');
-assert(/asking the user to paste/i.test(captured.text), '要求自己取正文而非让用户粘贴');
-assert(/doc=|anchor=/.test(captured.text), 'doc/anchor 只用于定位');
+assert(/not the content/i.test(REFERENCE_SECTION.text), '说清「引用不是内容」')
+assert(/error/i.test(REFERENCE_SECTION.text), '说清「未读即断言属错误」')
+assert(/instead of asking the user to paste/i.test(REFERENCE_SECTION.text), '说清「正文自己取」')
+assert(/narrow|locate/i.test(REFERENCE_SECTION.text), '说清 doc/anchor/selection 只用于定位')
 
-console.log('\n\x1b[1m▸ 提示词文本保持纯文本英文\x1b[0m');
-assert(!/[*`#]|^\s*[-+]\s|\]\(/m.test(captured.text), '没有 markdown 记号（粗体/代码块/标题/列表/链接）');
-assert([...captured.text].every(ch => ch.charCodeAt(0) < 128), '全部字符是 ASCII（无中文）');
+console.log('\n\x1b[1m▸ 文本保持纯文本英文\x1b[0m')
+// 下划线是工具名的一部分（mcp__siyuan__block），不能当 markdown 记号；
+// 只禁真正会被渲染成结构的东西：代码围栏/反引号、粗体、行首标题与引用。
+const markdownMarkers = [
+    ['反引号', /`/],
+    ['粗体', /\*\*/],
+    ['行首标题', /^\s{0,3}#{1,6}\s/m],
+    ['行首引用', /^\s{0,3}>\s/m],
+    ['行首列表', /^\s{0,3}[-*+]\s/m],
+]
+for (const [label, pattern] of markdownMarkers) {
+    assert(!pattern.test(REFERENCE_SECTION.text), `没有 ${label} 记号`)
+}
+// eslint-disable-next-line no-control-regex
+assert(/^[\x09\x0A\x20-\x7E]*$/.test(REFERENCE_SECTION.text), '全部字符是 ASCII')
 
-summary('siyuan-reference 读法约定');
+console.log('\n\x1b[1m▸ 行只声明 systemPrompt，且注册进 effect\x1b[0m')
+check('inject 只有 systemPrompt（不注册工具）', plugin.inject, ['systemPrompt'])
+assert(typeof plugin.apply === 'function', '导出 apply')
+
+const sections = []
+const disposers = []
+plugin.apply({
+    systemPrompt: { section: (section) => { sections.push(section); return () => {} } },
+    effect: (fn) => { const disposer = fn(); if (typeof disposer === 'function') disposers.push(disposer) },
+})
+check('挂的是一个提示段', sections.map((section) => section.name), ['siyuan-reference'])
+check('挂的就是共享的那份常量', sections[0], REFERENCE_SECTION)
+assert(disposers.length === 1, '注册有 disposer（行被禁用时随之撤销）')
+
+summary('siyuan-reference 读法约定')

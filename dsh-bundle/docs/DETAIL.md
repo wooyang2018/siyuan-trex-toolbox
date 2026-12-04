@@ -1,6 +1,6 @@
 # SiYuan for DeepSeek Harness
 
-One bundle, five effects: DeepSeek Harness gets the SiYuan kernel's native MCP tools, the SiYuan authoring skills that explain how to use them, the tokenized web URL the SiYuan sidebar needs to open this Harness, flashcard review tools that the MCP surface lacks, and the reading contract for the block references SiYuan inserts.
+One bundle, four rows: DeepSeek Harness gets the SiYuan kernel's native MCP tools, the SiYuan authoring skills that explain how to use them, the tokenized web URL the SiYuan sidebar needs to open this Harness, and the reading contract for the block references SiYuan inserts. Data access stays on the kernel's own HTTP API, reachable from any MCP client through http_request — this bundle ships no tool transport of its own.
 
 Kernel access from the review tools needs the same endpoint as the MCP row. They send `Authorization: Token <value>` only when `SIYUAN_TOKEN` is set, so a workspace with authentication enabled works without putting the secret in a patch file.
 
@@ -16,8 +16,7 @@ Kernel access from the review tools needs the same endpoint as the MCP row. They
 | `siyuan-mcp` | Inserts one `@deepseek-ai/dsh-mcp-client` row named `siyuan` over Streamable HTTP. Registers `mcp__siyuan__notebook`, `document`, `block`, `attr`, `sql`, `search`, `ref`, `asset`, and the rest of the kernel tool surface. |
 | `siyuan-trex-skills` | Inserts a second `@deepseek-ai/dsh-skill-filesystem` provider named `siyuan-trex`, whose bundled root is this package's `skills/` directory. |
 | `siyuan-web-url` | Publishes this process's tokenized web URL to `~/.dsh/siyuan-web-url.json`, so the SiYuan toolbox sidebar can sign itself in. |
-| `siyuan-review` | Registers three Host tools — `siyuan_deck`, `siyuan_cards`, `siyuan_review` — that mirror the kernel's `/api/riff/*` endpoints 1:1, because the official MCP exposes no flashcard data. Writes default to `dryRun: true`. |
-| `siyuan-reference` | Contributes one system prompt section describing the `<siyuan-block …/>` dialect, so a reference line is read rather than guessed at. See [SiYuan block references](#siyuan-block-references). |
+| `siyuan-reference` | Contributes one system prompt section describing the `<siyuan-block …/>` dialect, so a reference line is read rather than guessed at. Data access stays on the kernel's own HTTP API, reachable from any MCP client through `http_request`. See [SiYuan block references](#siyuan-block-references). |
 
 ## Skills shipped
 

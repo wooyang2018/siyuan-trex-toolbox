@@ -4,10 +4,9 @@
   "private": true,
   "type": "module",
   "main": "./index.js",
-  "description": "Connects SiYuan to DeepSeek Harness: the kernel's native MCP server, flashcard review tools over the kernel's riff API, the siyuan-markup, siyuan-knowledge and siyuan-flashcard skills, and the block-reference dialect.",
+  "description": "Connects SiYuan to DeepSeek Harness: the kernel's native MCP server, the siyuan-markup, siyuan-knowledge and siyuan-flashcard skills, the block-reference reading contract, and the sidebar's tokenized web URL.",
   "exports": {
     ".": "./index.js",
-    "./review": "./review/index.js",
     "./reference": "./reference/index.js",
     "./package.json": "./package.json",
     "./locale/*.json": "./locale/*.json",
@@ -15,8 +14,6 @@
   },
   "files": [
     "index.js",
-    "siyuan-api.js",
-    "review",
     "reference",
     "cordis.patch.yml",
     "locale/*.json",

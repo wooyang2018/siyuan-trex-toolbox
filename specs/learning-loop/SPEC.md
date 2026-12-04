@@ -1,5 +1,12 @@
 # 学习闭环 Spec（v3，只含两条轨道）
 
+> **状态：本规格的「Host 工具」部分已放弃（2026-12-04）。**
+> 三条理由：① 这些能力本质是内核 HTTP，`mcp__siyuan__http_request` 直接能调，Claude Code 也能用；
+> ② 读 `data/storage/riff/**`（msgpack 私有格式）来算掌握度太脆，明确不做；
+> ③ 多一层 Host 工具就多一份会漂的实现。
+> 现行方案见 `docs/recipes/siyuan-mcp-http.md` 与 `scripts/tools/{riff-due,doc-diff}.mjs`。
+> 本文件保留作为当时的任务书与决策记录；`cordis.patch.yml` 现在只留 `siyuan-reference`。
+
 本规格只覆盖**已经批准的两件事**：
 
 - **A 复习数据**：把思源内核的 riff 系统接口**全量**接进 DSH，作为 agent 可调工具。
@@ -119,7 +126,7 @@ bundle 不 import `@deepseek-ai/*`（除了宿主注入的 ctx），definition �
 - **不加 `root` / `hpath`**：拖拽路径不许新增网络请求，DOM 上也取不到这两者；自定义模板需要时用户自己填 `{doc}` 即可。
 - 用户自定义模板继续可用；模板里不含 `{selection}` 时输出与旧版逐字节一致。
 
-### 读法约定（DSH 侧产出，`siyuan-reference` 行）
+### 读法约定（DSH 侧产出，与工具同属 `siyuan-agent` 行）
 
 用 `ctx.systemPrompt.section({ name: 'siyuan-reference', order: 60, interpolate: false, text })` 贡献一段说明，核心三句：
 
@@ -133,11 +140,11 @@ bundle 不 import `@deepseek-ai/*`（除了宿主注入的 ctx），definition �
 
 | Lane | 归属 | 独占文件（只准改这些） | 验证 |
 |---|---|---|---|
-| 0 契约 | 主线（已完成） | `specs/**`、`dsh-bundle/siyuan-api.js`、`dsh-bundle/review/index.js`、`cordis.patch.yml`、`package.json`、`scripts/tests/fake-kernel.mjs`、`scripts/tests/test-siyuan-api.mjs`、`scripts/tests/run-all.mjs` | `node scripts/tests/test-siyuan-api.mjs` |
+| 0 契约 | 主线（已完成） | `specs/**`、`dsh-bundle/siyuan-api.js`、`dsh-bundle/agent/index.js`、`cordis.patch.yml`、`package.json`、`scripts/tests/fake-kernel.mjs`、`scripts/tests/test-siyuan-api.mjs`、`scripts/tests/run-all.mjs` | `node scripts/tests/test-siyuan-api.mjs` |
 | 1 牌组+卡片 | 子 agent A | `dsh-bundle/review/{deck,cards}.js`、`scripts/tests/test-review-deck-cards.mjs` | 自己的测试全绿 |
 | 2 复习 | 子 agent B | `dsh-bundle/review/review.js`、`scripts/tests/test-review-due.mjs` | 自己的测试全绿 |
 | 3 思源侧引用 | 子 agent C | `src/func/dsh-bridge/{block-payload,drag-payload}.ts`、`scripts/tests/test-dsh-bridge-drag.ts`、`scripts/e2e/scenarios/drag.mjs`（如需要） | `pnpm test` + `e2e:ui` |
-| 4 读法约定 | 子 agent D | `dsh-bundle/reference/index.js`、`dsh-bundle/docs/DETAIL.md`（新增一节） | 静态检查 + 安装后提示词可见 |
+| 4 读法约定 | 子 agent D | `dsh-bundle/agent/reference.js`、`dsh-bundle/docs/DETAIL.md`（新增一节） | 静态检查 + 安装后提示词可见 |
 
 **禁止**：改别人的文件；改 `cordis.patch.yml`/`package.json`（需要新行由主线加）；往真实库写入；新增依赖。
 
@@ -147,7 +154,7 @@ bundle 不 import `@deepseek-ai/*`（除了宿主注入的 ctx），definition �
 
 见 `ACCEPTANCE.md`。全绿标准：
 
-1. `node scripts/tests/run-all.mjs` 全绿（含新增 `.mjs`）。
+1. `node scripts/tests/run-all.mjs` 全绿（含新增 `.mjs`）。`siyuan-review` 与 `siyuan-reference` 两行已在实现后合并为 `siyuan-agent`（同一读者、同一客户端、同一生命周期；`siyuan-web-url` 因绑 `connection` 而独立）。
 2. 真实库只读冒烟：`siyuan_deck list` → 含 `wiki-cards`（当前 `size=0`）；`siyuan_review due scope=deck` 能正常返回（当前 0 张，旧卡已成孤儿）。
 3. `pnpm build` 通过；`dsh-bundle` 静态复制产物包含新文件。
 4. `pnpm run e2e:ui` 全绿（思源侧引用改动）。

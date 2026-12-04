@@ -1,5 +1,8 @@
 # 验收清单（learning-loop v3）
 
+> **状态：已废弃（2026-12-04）。** Host 工具不再实现，本清单描述的是当时的方案。
+> 现行验收见 `docs/recipes/siyuan-mcp-http.md` 的「排错」一节与两个脚本各自的测试。
+
 按顺序执行，任一步失败就停在原地修，不要往下滚。
 
 ## 1. 单测（不需要思源在跑）
@@ -31,7 +34,7 @@ node scripts/dev/review-smoke.mjs
 
 ## 3. 提示词（Lane 4）
 
-判据：DSH 重启后新建会话，系统提示里能看到 `siyuan-reference` 段的四句话；把 `siyuan-reference` 行禁用后重启，那段消失。
+判据：DSH 重启后新建会话，系统提示里能看到 `siyuan-reference` 段的四句话；把 `siyuan-agent` 行禁用后重启，那段与三个工具一起消失。
 
 ## 4. 思源侧引用（Lane 3）
 
@@ -56,7 +59,7 @@ npx tsc --noEmit -p . 2>&1 | Select-String -Pattern 'dsh-bridge'
 
 ## 6. 产物
 
-判据：`dist/` 里 `dsh-bundle/review/`、`dsh-bundle/reference/`、`dsh-bundle/siyuan-api.js` 都在（`vite-plugin-static-copy` 是整目录复制，缺失说明配置掉了）。
+判据：`dist/` 里 `dsh-bundle/agent/`（含 `reference.js`）、`dsh-bundle/review/`、`dsh-bundle/siyuan-api.js` 都在（`vite-plugin-static-copy` 是整目录复制，缺失说明配置掉了）。
 
 ## 7. 提交
 
