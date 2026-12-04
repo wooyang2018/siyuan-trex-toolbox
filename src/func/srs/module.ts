@@ -1,91 +1,141 @@
-import type FMiscPlugin from "@/index";
-import { showMessage, openTab, type App } from "siyuan";
-import { solidDialog } from "@/libs/dialog";
-import { load as initCore, unload as unloadCore } from "./core/module";
-import { getAllCards, refreshNativeCards } from "./core/card-repository";
-import { ModeRouter } from "./mode-router/ModeRouter";
-import { startBlockReview } from "./review/block-review";
-import type { QueueType } from "@/types/srs";
-import "./core/index.scss";
-import "./creator/index.scss";
-import "./focus/index.scss";
+import type FMiscPlugin from '@/index';
+import { showMessage } from 'siyuan';
+import { getActiveDoc } from '@frostime/siyuan-plugin-kits';
+import { solidDialog } from '@/libs/dialog';
+import { load as initCore, unload as unloadCore, getSettings, updateSetting, applySettings } from './core/module';
+import { FocusSession } from './focus/components/FocusSession';
+import type { ReviewScope } from '@/types/srs';
+import './core/index.scss';
+import './focus/index.scss';
 
-export const name = "SRS";
+export const name = 'SRS';
 export let enabled = false;
-
-let pluginApp: App | null = null;
-
-export function getPluginApp(): App | null {
-    return pluginApp;
-}
-
-export function openSourceBlock(blockId: string): void {
-    const app = getPluginApp();
-    if (!app) return;
-    openTab({ app, doc: { id: blockId, zoomIn: true } });
-}
 
 export const category: SettingCategory = 'toggles';
 export const toggleGroup: ToggleGroup = 'learning';
+
+const numberItem = (
+    key: 'newPerDay' | 'reviewsPerDay' | 'dayStartHour',
+    title: string,
+    description: string,
+    min: number,
+    max: number,
+) => ({
+    key,
+    type: 'number' as const,
+    title,
+    description,
+    get: () => getSettings()[key],
+    set: (value: any) => {
+        const numeric = Number(value);
+        updateSetting(
+            key,
+            Number.isFinite(numeric)
+                ? Math.min(max, Math.max(min, Math.round(numeric)))
+                : getSettings()[key],
+        );
+    },
+});
+
 export const declareSetting = {
-    title: "SRS 学习复习",
-    description: "统一提供提取练习和闪卡地图两个核心功能，底层复用思源原生闪卡调度。",
-    toggle: { defaultEnabled: false },
+    title: '闪卡复习',
+    description:
+        '按当前文档或块复习 L1–L4 闪卡，支持填空遮词、单选/多选判分与本轮统计。牌组与卡片管理仍用思源原生闪卡。',
+    toggle: { defaultEnabled: true },
+    configLoad: (values: Record<string, any>) => applySettings(values ?? {}),
+    configDump: () => ({ ...getSettings() }),
+    configs: [
+        numberItem('newPerDay', '每日新卡上限', '仅约束「今日到期」队列；按页/块即时练不占额度。', 1, 200),
+        numberItem('reviewsPerDay', '每日复习上限', '仅约束「今日到期」队列；按页/块即时练不占额度。', 1, 1000),
+        numberItem('dayStartHour', '每日起始小时', '跨零点学习时用来划分“今天”，默认 4 点。', 0, 23),
+    ],
 };
 
-function openSrsDialog(initialMode?: 'creator' | 'focus'): void {
-    const dialog = solidDialog({
-        title: "SRS 闪卡",
-        width: "94%",
-        height: "88vh",
-        maxWidth: "1180px",
-        loader: () => ModeRouter({ onClose: () => dialog?.close(), initialMode }),
+function openReview(scope: ReviewScope): void {
+    let dialog: ReturnType<typeof solidDialog> | null = null;
+    dialog = solidDialog({
+        title: '闪卡复习',
+        width: '94%',
+        height: '88vh',
+        maxWidth: '1180px',
+        loader: () =>
+            FocusSession({
+                scope,
+                onClose: () => dialog?.close(),
+            }),
     });
 }
 
-function openReviewWithGuard(queueType: QueueType = "retrieval"): Promise<void> {
-    return (async () => {
-        await refreshNativeCards();
-        const allCards = getAllCards();
-        if (allCards.length === 0) {
-            showMessage("暂无闪卡，请先在思源原生闪卡中添加卡片后再复习", 3000);
-            return;
-        }
-        openSrsDialog('focus');
-    })();
+function currentDocId(): string {
+    try {
+        return getActiveDoc() || '';
+    } catch (error) {
+        console.error('[SRS] getActiveDoc failed:', error);
+        return '';
+    }
+}
+
+function reviewCurrentDoc(): void {
+    const docId = currentDocId();
+    if (!docId) {
+        showMessage('请先打开一篇文档，再复习本篇闪卡', 3000);
+        return;
+    }
+    openReview({ kind: 'document', id: docId });
+}
+
+function reviewDue(): void {
+    openReview({ kind: 'due' });
 }
 
 function registerTopMenu(plugin: FMiscPlugin): void {
-    plugin.registerMenuTopMenu("srs", [
-        { label: "管理卡片", icon: "iconEye", click: () => openSrsDialog('creator') },
-        { label: "开始学习", icon: "iconRiffCard", click: () => openReviewWithGuard("retrieval") },
+    plugin.registerMenuTopMenu('srs', [
+        { label: '复习当前文档闪卡', icon: 'iconRiffCard', click: reviewCurrentDoc },
+        { label: '复习今日到期', icon: 'iconRiffCard', click: reviewDue },
     ]);
 }
 
 function registerCommands(plugin: FMiscPlugin): void {
-    plugin.addCommandV2({ langKey: "srsReview_retrieval", hotkey: "⌥+R", callback: () => openReviewWithGuard("retrieval") });
-    plugin.addCommandV2({ langKey: "srsOpenViewer", hotkey: "⌥+M", callback: () => openSrsDialog('creator') });
+    plugin.addCommandV2({
+        langKey: 'srsReviewDoc',
+        langText: '闪卡：复习当前文档',
+        hotkey: '⌥+R',
+        callback: reviewCurrentDoc,
+    });
+    plugin.addCommandV2({
+        langKey: 'srsReviewDue',
+        langText: '闪卡：复习今日到期',
+        hotkey: '⌥+⇧+R',
+        callback: reviewDue,
+    });
 }
 
 function registerBlockReview(plugin: FMiscPlugin): void {
-    plugin.eventBus.on("click-blockicon", (event: CustomEvent) => {
+    plugin.eventBus.on('click-blockicon', (event: CustomEvent) => {
         const detail = event.detail;
         const blocks = Array.from((detail.blockElements || []) as HTMLElement[]);
         const blockId = blocks
-            .map((el) => el.closest("[data-node-id]")?.getAttribute("data-node-id") || "")
+            .map(
+                (element) =>
+                    element.closest('[data-node-id]')?.getAttribute('data-node-id') || '',
+            )
             .find((id) => /^\d{14}-[a-z0-9]{7}$/.test(id));
         if (!blockId) return;
         detail.menu.addItem({
-            label: "复习此处闪卡",
-            icon: "iconRiffCard",
-            click: async () => {
-                const cardIds = await startBlockReview(blockId);
-                if (cardIds.length === 0) {
-                    showMessage("当前块及其子块没有闪卡", 2000);
-                    return;
-                }
-                openSrsDialog('focus');
-            },
+            label: '复习此处闪卡',
+            icon: 'iconRiffCard',
+            click: () => openReview({ kind: 'block', id: blockId }),
+        });
+    });
+
+    plugin.eventBus.on('click-editortitleicon', (event: CustomEvent) => {
+        const detail = event.detail;
+        const rootId = String(detail?.data?.rootID || '');
+        if (!rootId) return;
+        detail.menu.addItem({
+            label: '复习本篇闪卡',
+            icon: 'iconRiffCard',
+            click: () => openReview({ kind: 'document', id: rootId }),
         });
     });
 }
@@ -93,24 +143,22 @@ function registerBlockReview(plugin: FMiscPlugin): void {
 export async function load(plugin: FMiscPlugin): Promise<void> {
     if (enabled) return;
     enabled = true;
-    pluginApp = plugin.app;
     try {
         await initCore(plugin);
         registerTopMenu(plugin);
         registerCommands(plugin);
         registerBlockReview(plugin);
-        console.debug("[SRS] Unified module loaded");
+        console.debug('[SRS] module loaded');
     } catch (error) {
         enabled = false;
-        console.error("[SRS] load failed:", error);
+        console.error('[SRS] load failed:', error);
         throw error;
     }
 }
 
-export function unload(plugin?: FMiscPlugin): void {
+export function unload(): void {
     if (!enabled) return;
     enabled = false;
-    pluginApp = null;
-    unloadCore(plugin);
-    console.debug("[SRS] Unified module unloaded");
+    unloadCore();
+    console.debug('[SRS] module unloaded');
 }

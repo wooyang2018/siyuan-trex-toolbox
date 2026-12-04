@@ -142,14 +142,20 @@
 
     &--cloze { background: var(--srs-primary); }
     &--qa { background: var(--srs-text-secondary); }
-    &--formula { background: var(--srs-text-secondary); }
-    &--image { background: var(--srs-text-secondary); }
-    &--orderedList { background: var(--srs-text-secondary); }
-    &--unorderedList { background: var(--srs-text-secondary); }
-    &--cdf { background: var(--srs-text-secondary); }
-    &--concept { background: var(--srs-text-secondary); }
     &--single-choice { background: var(--srs-warning); }
     &--multi-choice { background: var(--srs-error); }
+}
+
+.srs-card-level-badge {
+    display: inline-flex;
+    align-items: center;
+    padding: 3px 8px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 650;
+    color: var(--srs-primary);
+    background: color-mix(in srgb, var(--srs-primary) 10%, transparent);
+    border: 1px solid color-mix(in srgb, var(--srs-primary) 24%, transparent);
 }
 
 .srs-rating-key {

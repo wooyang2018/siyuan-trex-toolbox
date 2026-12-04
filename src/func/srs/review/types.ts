@@ -1,22 +1,9 @@
-import type { Rating, SRSCard, QueueType, CardState } from '@/types/srs';
-import type { ParsedFlashcard } from '../viewer/card-parser';
-
-export type ReviewMode = 'tab' | 'dialog' | 'split';
-
-export interface UndoSnapshot {
-    cardId: string;
-    rating: Rating;
-    wasCorrect: boolean;
-    nextReview: number;
-    state: CardState;
-    reps: number;
-    lapses: number;
-}
+import type { Rating, ReviewScope, SRSCard } from '@/types/srs';
+import type { ParsedFlashcard } from '../core/parse';
 
 export interface ReviewSession {
-    queueType: QueueType;
-    mode: ReviewMode;
-    cardIds: string[];
+    scope: ReviewScope;
+    cards: SRSCard[];
     currentIndex: number;
     revealed: boolean;
     startTime: number;
@@ -24,7 +11,6 @@ export interface ReviewSession {
     correctCount: number;
     skippedCount: number;
     ratingCounts: Record<Rating, number>;
-    lastUndo: UndoSnapshot | null;
 }
 
 export interface ReviewStats {
@@ -47,4 +33,12 @@ export interface CardRenderData {
     card: SRSCard;
     display: ParsedFlashcard;
     isRevealed: boolean;
+}
+
+export type EmptyReason = 'no-cards' | 'cap' | 'orphans' | 'error';
+
+export interface StartResult {
+    session?: ReviewSession;
+    empty?: EmptyReason;
+    message?: string;
 }

@@ -751,6 +751,15 @@ export async function getRiffCardsByBlockIDs(blockIDs: string[]): Promise<any[]>
 }
 
 /**
+ * Get native riffcards that are due now. An empty deckID means all decks.
+ */
+export async function getRiffDueCards(deckID: string = ''): Promise<any[]> {
+    const url = '/api/riff/getRiffDueCards';
+    const result = await request(url, { deckID });
+    return normalizeRiffBlocks(result);
+}
+
+/**
  * Review a riffcard.
  * @param deckID - Deck ID
  * @param cardID - Block ID of the card

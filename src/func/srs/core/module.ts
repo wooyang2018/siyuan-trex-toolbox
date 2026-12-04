@@ -1,48 +1,64 @@
 /**
  * Internal SRS core initializer.
  *
- * It keeps native riffcard projection, queue persistence and
- * settings loading behind the single public `SRS` module.
+ * Settings live in the module's setting panel; the only persisted data is the
+ * review log used for daily caps.
  */
-import type FMiscPlugin from "@/index";
-import { setPlugin, loadSettings } from "./storage";
-import { initRepository } from "./card-repository";
-import { initQueues } from "./queue-manager";
-import type { SRSSettings } from "@/types/srs";
-import { DEFAULT_SRS_SETTINGS } from "@/types/srs";
-import "./index.scss";
 
-// ===== Shared state =====
-let currentSettings: SRSSettings = { ...DEFAULT_SRS_SETTINGS };
+import type FMiscPlugin from '@/index';
+import { DEFAULT_SRS_SETTINGS, type SRSSettings } from '@/types/srs';
+import { initReviewLog, setPlugin } from './review-log';
+
+let settings: SRSSettings = { ...DEFAULT_SRS_SETTINGS };
+let coreLoaded = false;
 
 export function getSettings(): SRSSettings {
-    return currentSettings;
+    return settings;
 }
 
-// ===== Module lifecycle =====
+export function updateSetting<K extends keyof SRSSettings>(
+    key: K,
+    value: SRSSettings[K],
+): void {
+    settings = { ...settings, [key]: value };
+}
 
-let coreLoaded = false;
+export function applySettings(values?: Partial<Record<keyof SRSSettings, unknown>>): void {
+    if (!values) return;
+    settings = {
+        newPerDay: normalizeNumber(values.newPerDay, settings.newPerDay, 1, 200),
+        reviewsPerDay: normalizeNumber(values.reviewsPerDay, settings.reviewsPerDay, 1, 1000),
+        dayStartHour: normalizeNumber(values.dayStartHour, settings.dayStartHour, 0, 23),
+    };
+}
 
 export async function load(plugin: FMiscPlugin): Promise<void> {
     if (coreLoaded) return;
     coreLoaded = true;
-
     setPlugin(plugin);
-
     try {
-        currentSettings = await loadSettings();
-        await initRepository();
-        await initQueues();
-        console.debug("[SRS-Core] Module loaded successfully");
+        await initReviewLog();
+        console.debug('[SRS-Core] module loaded');
     } catch (error) {
-        console.error("[SRS-Core] Module load failed:", error);
+        console.error('[SRS-Core] module load failed:', error);
         coreLoaded = false;
         throw error;
     }
 }
 
-export function unload(_plugin?: FMiscPlugin): void {
+export function unload(): void {
     if (!coreLoaded) return;
     coreLoaded = false;
-    console.debug("[SRS-Core] Module unloaded");
+    console.debug('[SRS-Core] module unloaded');
+}
+
+function normalizeNumber(
+    value: unknown,
+    fallback: number,
+    min: number,
+    max: number,
+): number {
+    const numeric = Number(value);
+    if (!Number.isFinite(numeric)) return fallback;
+    return Math.min(max, Math.max(min, Math.round(numeric)));
 }
