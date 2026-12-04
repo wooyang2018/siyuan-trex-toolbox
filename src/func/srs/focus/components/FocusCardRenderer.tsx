@@ -10,11 +10,17 @@ const CARD_TYPE_LABELS: Record<CardType, string> = {
     'multi-choice': '多选',
 };
 
+/**
+ * 档位修饰符挂在按钮上（`.srs-focus-rating-btn--again`），不是挂在容器的
+ * `.srs-focus-rating` 上 —— SCSS 里 `&--again` 是在 `.srs-focus-rating-btn`
+ * 里展开的。写成 `srs-focus-rating--again` 不会报错，只会让四档按钮同时
+ * 失去配色。
+ */
 const RATINGS = [
-    { value: 1, key: '1', label: '不会', class: 'srs-focus-rating--again' },
-    { value: 2, key: '2', label: '困难', class: 'srs-focus-rating--hard' },
-    { value: 3, key: '3', label: '一般', class: 'srs-focus-rating--good' },
-    { value: 4, key: '4', label: '简单', class: 'srs-focus-rating--easy' },
+    { value: 1, key: '1', label: '不会', class: 'srs-focus-rating-btn--again' },
+    { value: 2, key: '2', label: '困难', class: 'srs-focus-rating-btn--hard' },
+    { value: 3, key: '3', label: '一般', class: 'srs-focus-rating-btn--good' },
+    { value: 4, key: '4', label: '简单', class: 'srs-focus-rating-btn--easy' },
 ];
 
 /**
