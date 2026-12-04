@@ -8,12 +8,14 @@
  *   L3  【单选题】双层超级块  → single-choice
  *   L4  【多选题】双层超级块  → multi-choice
  *
+ * The card type is decided once, in `card-type.ts`, and handed in here — the
+ * same card must not be classified twice by two different rules.
+ *
  * It is deliberately free of `@/api` imports so the Node test runner can import
  * it directly. Slice/type imports are type-only and erased by type stripping.
  */
 
-import type { CardLevel, CardType } from '@/types/srs';
-import { inferCardLevel } from './card-type.ts';
+import type { CardType } from '@/types/srs';
 
 export interface ChoiceOption {
     label: string;
@@ -22,8 +24,6 @@ export interface ChoiceOption {
 }
 
 export interface ParsedFlashcard {
-    type: CardType;
-    level?: CardLevel;
     /** Cloze: text with ==holes== ; QA/Choice: question prompt */
     question: string;
     /** Cloze: hole answers ; QA: answer text ; Choice: answer line */
@@ -32,8 +32,6 @@ export interface ParsedFlashcard {
     options: ChoiceOption[];
     /** Choice: explanation text after the answer line */
     explanation: string;
-    /** Original raw markdown/kramdown */
-    raw: string;
 }
 
 /**
@@ -51,30 +49,23 @@ export function stripKramdownArtifacts(text: string): string {
         .trim();
 }
 
-/** Parse a card's markdown with its inferred type. */
+/** Parse a card's markdown with the type already inferred by `card-type.ts`. */
 export function parseFlashcard(markdown: string, cardType: CardType): ParsedFlashcard {
-    const raw = markdown;
-    let parsed: Omit<ParsedFlashcard, 'level'>;
     switch (cardType) {
         case 'cloze':
-            parsed = parseCloze(raw);
-            break;
+            return parseCloze(markdown);
         case 'single-choice':
-            parsed = parseChoice(raw, false);
-            break;
+            return parseChoice(markdown);
         case 'multi-choice':
-            parsed = parseChoice(raw, true);
-            break;
+            return parseChoice(markdown);
         case 'qa':
         default:
-            parsed = parseQA(raw);
-            break;
+            return parseQA(markdown);
     }
-    return { ...parsed, level: inferCardLevel(raw) ?? undefined };
 }
 
-function parseCloze(raw: string): Omit<ParsedFlashcard, 'level'> {
-    const cleaned = stripKramdownArtifacts(raw);
+function parseCloze(markdown: string): ParsedFlashcard {
+    const cleaned = stripKramdownArtifacts(markdown);
     const holes: string[] = [];
     const clozeRe = /==([^=\n]+?)==/g;
     let match: RegExpExecArray | null;
@@ -82,27 +73,23 @@ function parseCloze(raw: string): Omit<ParsedFlashcard, 'level'> {
         holes.push(match[1].trim());
     }
     return {
-        type: 'cloze',
         question: cleaned,
         answer: holes.join(' / '),
         options: [],
         explanation: '',
-        raw,
     };
 }
 
-function parseQA(raw: string): Omit<ParsedFlashcard, 'level'> {
-    const cleaned = stripKramdownArtifacts(raw);
+function parseQA(markdown: string): ParsedFlashcard {
+    const cleaned = stripKramdownArtifacts(markdown);
     const blocks = splitQaBlocks(cleaned);
     const question = blocks[0] || cleaned;
     const answer = blocks.slice(1).join('\n\n').trim();
     return {
-        type: 'qa',
         question,
         answer,
         options: [],
         explanation: '',
-        raw,
     };
 }
 
@@ -138,8 +125,47 @@ function normalizeOptionText(text: string): string {
         .trim();
 }
 
-function parseChoice(raw: string, multi: boolean): Omit<ParsedFlashcard, 'level'> {
-    const clean = stripKramdownArtifacts(raw);
+/**
+ * L4 的背面按 skill 要求是「已勾选标出正确项**并逐项说明理由**」，所以 `[x]`
+ * 行的文本通常比正面那条长（多一段 `—— 理由`）。只按文本相等去重会把每条
+ * 已勾选行都当成新选项，选项数翻倍、正确答案落到新加的字母上。这里改成
+ * 「已勾选行以某一项开头即为同一项」。
+ */
+function findOptionForCheckedLine(
+    options: ChoiceOption[],
+    text: string,
+): ChoiceOption | undefined {
+    const normalized = normalizeOptionText(text);
+    if (!normalized) return undefined;
+    return options.find((option) => {
+        const candidate = normalizeOptionText(option.text);
+        if (!candidate) return false;
+        return (
+            candidate === normalized ||
+            (normalized.length > candidate.length && normalized.startsWith(candidate))
+        );
+    });
+}
+
+/**
+ * 读「答案：…」里的选项字母。两种写法都要认：L3 模板只写一个字母（`A。`），
+ * 多选题可能连着写（`AC。`）。旧实现用 `[A-D](?![A-Za-z])`，「AC」里的 C 前面
+ * 是字母，会被跳过，于是多选题只标中最后一项。
+ *
+ * 按分隔符切词再整词校验，避免把英文答案里的某个字母（`Direct` 的 D）当成选项。
+ */
+function readAnswerLabels(answerText: string): string[] {
+    const labels: string[] = [];
+    for (const token of answerText.split(/[\s、,，。.;；:：和与及/]+/)) {
+        const letters = token.replace(/^[^A-D]+|[^A-D]+$/g, '');
+        if (!/^[A-D]+$/.test(letters)) continue;
+        for (const letter of letters) labels.push(letter);
+    }
+    return labels;
+}
+
+function parseChoice(markdown: string): ParsedFlashcard {
+    const clean = stripKramdownArtifacts(markdown);
     const lines = clean
         .split('\n')
         .map((line) => line.trim())
@@ -168,9 +194,7 @@ function parseChoice(raw: string, multi: boolean): Omit<ParsedFlashcard, 'level'
             const checked = checkbox[1] === 'x' || checkbox[1] === 'X';
             const text = checkbox[2].trim();
             const existing = inAnswer
-                ? options.find(
-                      (option) => normalizeOptionText(option.text) === normalizeOptionText(text),
-                  )
+                ? findOptionForCheckedLine(options, text)
                 : undefined;
             if (existing) {
                 existing.correct = checked;
@@ -212,7 +236,7 @@ function parseChoice(raw: string, multi: boolean): Omit<ParsedFlashcard, 'level'
     // Prefer explicit answer letters/numbers when the answer lines didn't mark
     // any option (older cards may only carry 「答案：B、C」).
     if (options.length > 0 && !options.some((option) => option.correct) && answerText) {
-        const labels: string[] = answerText.match(/[A-D](?![A-Za-z])/g) ?? [];
+        const labels = readAnswerLabels(answerText);
         if (labels.length > 0) {
             for (const option of options) {
                 option.correct = labels.includes(option.label);
@@ -238,11 +262,9 @@ function parseChoice(raw: string, multi: boolean): Omit<ParsedFlashcard, 'level'
             .join('、');
 
     return {
-        type: multi ? 'multi-choice' : 'single-choice',
         question,
         answer,
         options,
         explanation,
-        raw,
     };
 }

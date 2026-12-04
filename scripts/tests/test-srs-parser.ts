@@ -94,13 +94,11 @@ console.log('\n\x1b[1mL1 填空\x1b[0m');
 const l1 = parseFlashcard(L1, 'cloze');
 eq('L1 question 保留挖空标记', l1.question.includes('==并发三色标记清除=='), true);
 eq('L1 answer 收集两个洞', l1.answer, '并发三色标记清除 / 混合写屏障');
-eq('L1 level', l1.level, 1);
 
 console.log('\n\x1b[1mL2 问答\x1b[0m');
 const l2 = parseFlashcard(L2, 'qa');
 trueish('L2 question 是问题', l2.question.includes('为什么 Raft'));
 trueish('L2 answer 是答案', l2.answer.includes('更高任期'));
-eq('L2 level', l2.level, 2);
 
 console.log('\n\x1b[1mL3 单选\x1b[0m');
 const l3 = parseFlashcard(L3, 'single-choice');
@@ -108,7 +106,6 @@ eq('L3 选项数', l3.options.length, 4);
 eq('L3 正确项', l3.options.filter((option) => option.correct).map((option) => option.label).join(''), 'A');
 trueish('L3 question 含题干', l3.question.includes('标准 LRU'));
 trueish('L3 解析', l3.explanation.includes('链表'));
-eq('L3 level', l3.level, 3);
 
 console.log('\n\x1b[1mL4 多选\x1b[0m');
 const l4 = parseFlashcard(L4, 'multi-choice');
@@ -119,7 +116,56 @@ eq(
     'AC',
 );
 trueish('L4 解析', l4.explanation.includes('软上限'));
-eq('L4 level', l4.level, 4);
+
+console.log('\n\x1b[1m上游允许的背面写法\x1b[0m');
+// card-design.md 要求 L4 背面「用已勾选 - [x] 标出正确项**并逐项说明理由**」，
+// 所以 [x] 行的文本可以比正面多一段理由。去重不能只靠文本相等。
+const l4WithReasons = `{{{row
+{{{row
+L4（实战避坑）【多选题】下列哪些做法合理？
+
+- [ ] 设为 cgroup 上限的 80%–90%
+- [ ] 设为 100%
+- [ ] 内存充足但 CPU 被 GC 吃满时调大 GOGC
+}}}
+
+答案：第 1、3 项正确。
+
+- [x] 设为 cgroup 上限的 80%–90% —— 预留堆外内存与突发缓冲
+- [x] 内存充足但 CPU 被 GC 吃满时调大 GOGC —— 避免 GC 抖动
+
+解析：软上限。
+}}}`;
+const l4r = parseFlashcard(l4WithReasons, 'multi-choice');
+eq('带理由的 [x] 不新增选项', l4r.options.length, 3);
+eq(
+    '带理由的 [x] 仍标对正确项',
+    l4r.options.filter((option) => option.correct).map((option) => option.label).join(''),
+    'AC',
+);
+
+// L3 模板的答案行写的是「答案：A。」；多选题若照写连写字母，不能把 AC 当成一个 token。
+const l4LetterAnswer = `{{{row
+{{{row
+L4（实战避坑）【多选题】下列哪些做法合理？
+
+- [ ] 设为 cgroup 上限的 80%–90%
+- [ ] 设为 100%
+- [ ] 调大 GOGC
+}}}
+
+答案：AC。
+
+解析：软上限。
+}}}`;
+eq(
+    '答案写连写字母 AC',
+    parseFlashcard(l4LetterAnswer, 'multi-choice')
+        .options.filter((option) => option.correct)
+        .map((option) => option.label)
+        .join(''),
+    'AC',
+);
 
 console.log('\n\x1b[1m边界\x1b[0m');
 const plain = parseFlashcard('普通段落', 'qa');
