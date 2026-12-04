@@ -45,6 +45,7 @@ function card(overrides: Partial<SRSCard> = {}): SRSCard {
     const id = overrides.id ?? `card-${++counter}`;
     return {
         id,
+        cardId: `riff-${id}`,
         blockId: `block-${id}`,
         rootId: `root-${id}`,
         type: 'qa',

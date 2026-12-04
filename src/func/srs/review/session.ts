@@ -115,7 +115,7 @@ export async function rateCard(
     const card = session.cards[session.currentIndex];
     if (!card) return null;
 
-    await reviewRiffCard(card.deckId, card.blockId, rating);
+    await reviewRiffCard(card.deckId, card.cardId, rating);
     const updated = await refreshCardSchedule(card);
     const isCorrect = wasCorrect !== undefined ? wasCorrect : rating >= 3;
 
@@ -154,7 +154,7 @@ export async function skipCard(): Promise<CardRenderData | null> {
     const card = session.cards[session.currentIndex];
     if (!card) return null;
 
-    await skipReviewRiffCard(card.deckId, card.blockId);
+    await skipReviewRiffCard(card.deckId, card.cardId);
     setStore(
         produce((state) => {
             if (!state.session) return;

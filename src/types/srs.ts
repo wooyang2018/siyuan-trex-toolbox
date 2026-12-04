@@ -26,6 +26,8 @@ export type ReviewScope =
 /** In-memory projection of a native riffcard. */
 export interface SRSCard {
     id: string;
+    /** Native riffcard ID (riffCardID), required by reviewRiffCard. */
+    cardId: string;
     blockId: string;
     rootId: string;
     type: CardType;

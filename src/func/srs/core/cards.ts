@@ -8,7 +8,12 @@
  */
 
 import type { CardState, ReviewScope, SRSCard } from '@/types/srs';
-import { getBlockKramdown, getRiffCardsByBlockIDs, getRiffDueCards, sql } from '@/api';
+import {
+    getBlockKramdown,
+    getRiffCards,
+    getRiffDueCards,
+    sql,
+} from '@/api';
 import { inferCardLevel, inferCardType } from './card-type';
 
 interface BlockRow {
@@ -23,6 +28,7 @@ interface NativeRow {
     id?: string;
     blockID?: string;
     blockId?: string;
+    cardID?: string;
     deckID?: string;
     deckId?: string;
     riffCardID?: string;
@@ -37,6 +43,7 @@ interface NativeRow {
     reps?: number;
     lapses?: number;
     state?: string | number;
+    lastReview?: string | number;
     created?: string | number;
     updated?: string | number;
     content?: string;
@@ -73,14 +80,17 @@ export async function collectScopeCards(scope: ReviewScope): Promise<ScopeCollec
  * old full-deck scan.
  */
 export async function refreshCardSchedule(card: SRSCard): Promise<SRSCard | null> {
-    const rows = await getRiffCardsByBlockIDs([card.blockId]);
-    const row = rows.find(
-        (item: NativeRow) => getBlockId(item) === card.blockId && isReviewable(item),
-    ) as NativeRow | undefined;
+    const rows = (await getRiffCards(card.deckId)) as NativeRow[];
+    const row = rows.find((item) => getBlockId(item) === card.blockId);
     if (!row) return null;
 
     const schedule = readSchedule(row, card);
-    return { ...card, ...schedule, updatedAt: Date.now() };
+    return {
+        ...card,
+        cardId: String(row.riffCardID ?? row.cardID ?? card.cardId),
+        ...schedule,
+        updatedAt: Date.now(),
+    };
 }
 
 async function buildFromCandidates(
@@ -91,25 +101,20 @@ async function buildFromCandidates(
     if (candidates.length === 0) return { cards: [], label, orphanCount: 0 };
 
     const blockIds = candidates.map((row) => row.id);
-    const [riffRows, deckByBlock] = await Promise.all([
-        loadRiffRows(blockIds),
-        loadDeckAttrs(blockIds),
-    ]);
-    const riffById = new Map<string, NativeRow>();
-    for (const row of riffRows) {
-        const blockId = getBlockId(row);
-        if (blockId) riffById.set(blockId, row);
-    }
+    const deckByBlock = await loadDeckAttrs(blockIds);
+    const deckIds = uniqueStrings([...deckByBlock.values()]);
+    const cardsByBlock = await loadCardsByDeck(deckIds);
 
     const cards: SRSCard[] = [];
     for (const candidate of candidates) {
-        const riff = riffById.get(candidate.id);
-        if (!riff || !isReviewable(riff)) continue;
-        const deckId = getDeckId(riff, deckByBlock.get(candidate.id));
-        if (!deckId) continue;
+        const deckId = deckByBlock.get(candidate.id);
+        const riff = deckId ? cardsByBlock.get(candidate.id) : undefined;
+        if (!deckId || !riff || !isReviewable(riff)) continue;
         const markdown = await resolveMarkdown(candidate);
         if (!markdown) continue;
-        cards.push(buildCard(candidate, riff, markdown, deckId));
+        const card = buildCard(candidate, riff, markdown, deckId);
+        if (!card.cardId) continue;
+        cards.push(card);
     }
 
     sortCards(cards);
@@ -140,14 +145,13 @@ async function collectDueCards(): Promise<ScopeCollection> {
             markdown: block?.markdown ?? row.markdown,
         });
         if (!markdown) continue;
-        cards.push(
-            buildCard(
-                { id: blockId, root_id: block?.root_id, content: block?.content },
-                row,
-                markdown,
-                deckId,
-            ),
+        const card = buildCard(
+            { id: blockId, root_id: block?.root_id, content: block?.content },
+            row,
+            markdown,
+            deckId,
         );
+        if (card.cardId) cards.push(card);
     }
 
     sortCards(cards);
@@ -221,13 +225,25 @@ async function loadDeckAttrs(blockIds: string[]): Promise<Map<string, string>> {
     return decks;
 }
 
-async function loadRiffRows(blockIds: string[]): Promise<NativeRow[]> {
-    const rows: NativeRow[] = [];
-    for (const chunkIds of chunk(blockIds, CHUNK_SIZE)) {
-        const chunkRows = (await getRiffCardsByBlockIDs(chunkIds)) as NativeRow[];
-        rows.push(...chunkRows);
+/**
+ * Load one deck's card list and index it by block ID. The kernel's
+ * `getRiffCardsByBlockIDs` returns placeholders for freshly-added cards in
+ * 3.8.12, so the deck list is the reliable source for scope collection.
+ */
+async function loadCardsByDeck(deckIds: string[]): Promise<Map<string, NativeRow>> {
+    const byBlock = new Map<string, NativeRow>();
+    for (const deckId of deckIds) {
+        try {
+            const rows = (await getRiffCards(deckId)) as NativeRow[];
+            for (const row of rows) {
+                const blockId = getBlockId(row);
+                if (blockId && !byBlock.has(blockId)) byBlock.set(blockId, row);
+            }
+        } catch (error) {
+            console.error('[SRS] getRiffCards failed:', deckId, error);
+        }
     }
-    return rows;
+    return byBlock;
 }
 
 async function resolveMarkdown(row: BlockRow): Promise<string> {
@@ -251,6 +267,7 @@ function buildCard(
     const schedule = readSchedule(row);
     return {
         id: `${deckId}${CARD_ID_SEPARATOR}${block.id}`,
+        cardId: String(row.riffCardID ?? row.cardID ?? ''),
         blockId: block.id,
         rootId: String(block.root_id || row.rootID || row.root_id || ''),
         type: inferCardType(markdown),
@@ -266,7 +283,7 @@ function readSchedule(
     row: NativeRow,
     fallback?: SRSCard,
 ): Pick<SRSCard, 'lastReview' | 'nextReview' | 'reps' | 'lapses' | 'state' | 'createdAt' | 'updatedAt'> {
-    const rc = row.riffCard ?? {};
+    const rc = row.riffCard ?? row;
     const now = Date.now();
     const createdAt =
         parseNativeTime(row.created) ?? fallback?.createdAt ?? now;
@@ -276,10 +293,12 @@ function readSchedule(
     const lapses = Number(rc.lapses ?? row.lapses ?? fallback?.lapses ?? 0) || 0;
     const nextReview =
         parseNativeTime(rc.due ?? row.due) ?? fallback?.nextReview ?? now;
-    const lastReview =
+    const lastReview = Math.max(
+        0,
         parseNativeTime(rc.lastReview) ??
-        fallback?.lastReview ??
-        (reps > 0 ? updatedAt : 0);
+            fallback?.lastReview ??
+            (reps > 0 ? updatedAt : 0),
+    );
     const state = normalizeState(rc.state ?? row.state, reps);
     return { lastReview, nextReview, reps, lapses, state, createdAt, updatedAt };
 }
