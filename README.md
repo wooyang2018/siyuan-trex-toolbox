@@ -169,7 +169,6 @@ siyuan-trex-toolbox/
 │   ├── skills/                 # siyuan-markup / siyuan-knowledge / siyuan-flashcard
 │   ├── VENDOR.md               # 技能快照的来源与人工同步步骤
 │   └── docs/DETAIL.md          # 插件详情页文案
-├── specs/                 # 跨 agent 的设计规格（每条轨道一份，可直接当任务书）
 ├── docs/recipes/          # 用思源 MCP 的 http_request 直接调内核 API 的配方
 ├── public/                # 静态资源
 ├── scripts/
