@@ -5,13 +5,14 @@
  * 才会下发签名 cookie；token 不落盘、`DSH_WEB_URL` 里也是干净地址。思源侧栏
  * 的 webview 是独立的 cookie 罐，因此拿不到那张 cookie。
  *
- * `dsh-bundle` 里的 `siyuan-web-url` 行会用官方
- * `connection.authenticatedUrl()` 把地址写到 `~/.dsh/siyuan-web-url.json`。
- * 这里只负责读它：不涉及任何密钥，文件是 0600，值随进程退出即失效。
+ * `dsh-bundle` 里的 `siyuan-web-url` 行向 DSH 的官方入口 URL 事件索取
+ * 带 token 的地址并写到 `~/.dsh/siyuan-web-url.json`（DSH 0.3 起）。
+ * 这里只负责读它：记录只有 0600 权限，值随进程退出即失效。
  *
- * 这个文件是「我还活着」的广告（带 pid，正常卸载时会删掉），不是缓存：
- * 接入流程用它声明的地址判断 DSH 还在不在跑，所以读不到就等于没启动 /
- * 已退出。DSH 以自定义 `DSH_HOME` 启动时思源这里读不到（已知限制）。
+ * 这个文件是「我还活着」的广告（带 pid、instanceId，正常卸载时由写入它的
+ * 进程删除自己的那份），不是缓存：接入流程用它声明的地址判断 DSH 在不在跑，
+ * 所以读不到就等于没启动 / 已退出。DSH 以自定义 `DSH_HOME` 启动时思源这里读不到
+ * （已知限制）。
  *
  * **没有兜底。** 端口是 DSH 启动时动态选的（实测出现过 13872 / 4246 / 2653 /
  * 4173），cookie 又绑定 host:port，所以：
@@ -77,7 +78,7 @@ function readRecord(refresh: boolean): RecordResult {
             } catch {
                 parsed = null;
             }
-            if (!parsed || typeof parsed.url !== 'string' || !/[?&]token=/.test(parsed.url)) {
+            if (!parsed || typeof parsed.url !== 'string' || !isUsableDshUrl(parsed.url)) {
                 result = { reason: 'bad-record' };
             } else {
                 result = {
@@ -93,6 +94,20 @@ function readRecord(refresh: boolean): RecordResult {
 
     cache = { at: now, result };
     return result;
+}
+
+/** 只认 http(s)、无用户信息、恰好一个非空 token 参数的地址。 */
+function isUsableDshUrl(value: string): boolean {
+    let url: URL;
+    try {
+        url = new URL(value);
+    } catch {
+        return false;
+    }
+    if (url.protocol !== 'http:' && url.protocol !== 'https:') return false;
+    if (url.username !== '' || url.password !== '') return false;
+    const tokens = url.searchParams.getAll('token');
+    return tokens.length === 1 && tokens[0] !== '';
 }
 
 /** 让下一次读取绕过缓存 */

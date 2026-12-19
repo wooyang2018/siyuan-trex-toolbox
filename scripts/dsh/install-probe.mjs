@@ -11,12 +11,16 @@
  *   临时目录/stage/siyuan-trex-dsh-bundle ← 模拟插件里的 dsh-bundle
  *   ELECTRON_RUN_AS_NODE=1 "<DSH 可执行文件>" scripts/dsh/install-helper.mjs
  *
- * 断言这些事（每一条都对应一个曾经真实坏掉的点）：
+ * 断言这些事（每一条都对应一个曾经真实坏掉的点或 DSH 0.3 的兼容边界）：
  *   1. helper 把结论写进了 resultFile —— `runCli` 以 `process.exit` 收尾，
  *      它后面那行 `report({ok:true})` 永远不会执行，stdout 只有 pnpm 的噪音；
  *   2. add 之后 profile 的 `dependencies` 里出现这个包，`node_modules` 能解析到；
  *   3. `dsh.profile.bundles` 里也出现这个包 —— 是 DSH 自己的 `reconcile()`
  *      写的，所以插件侧那一步只是兜底；
+ *   3b. 从同一份隔离安装里启动真实 Web 宿主：bundle 被接受、`siyuan-web-url`
+ *       用 DSH 0.3 的官方入口事件写出带 token 的记录（打印地址与记录一致），
+ *       无 token 访问根地址得到 401、带记录的地址得到重定向和 cookie，
+ *       且思源内核缺席不会让宿主退出或拒绝整个 bundle；
  *   4. **remove 走得通**：pnpm remove 只认包名，传暂存目录路径会直接 exit 1
  *      （「撤销接入」报错就是这么来的），所以这里必须真跑一次撤销。
  *
@@ -25,10 +29,12 @@
  *   pnpm probe:dsh -- --keep      # 保留临时目录，便于手工翻看
  *   pnpm probe:dsh -- --profile probe --exe "D:\...\DeepSeek Harness.exe"
  */
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import {
     cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync,
 } from 'node:fs';
+import { request as httpRequest } from 'node:http';
+import { request as httpsRequest } from 'node:https';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { platform, tmpdir } from 'node:os';
@@ -81,7 +87,8 @@ mkdirSync(profileDir, { recursive: true });
 writeFileSync(pkgFile, `${JSON.stringify({
     name: `dsh-profile-${profile}`,
     private: true,
-    dsh: { profile: { bundles: ['@deepseek-ai/dsh-base'] } },
+    // 与真实 Desktop/Web 宿主同形的基线：有 webServer 才承载 siyuan-web-url。
+    dsh: { profile: { bundles: ['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-web-app'] } },
 }, null, 2)}\n`, 'utf8');
 cpSync(bundleSource, staged, { recursive: true });
 
@@ -116,9 +123,188 @@ const readManifest = () => {
 const printTail = (run) => {
     const stdoutTail = (run.stdout ?? '').trim().split(/\r?\n/).filter(Boolean).slice(-3).join(' | ');
     const stderrTail = (run.stderr ?? '').trim().split(/\r?\n/).filter(Boolean).slice(-3).join(' | ');
-    console.log(`\n  stdout 末尾: ${stdoutTail || '（空）'}`);
-    console.log(`  stderr 末尾: ${stderrTail || '（空）'}`);
+    console.log(`\n  stdout 末尾: ${maskCredentials(stdoutTail) || '（空）'}`);
+    console.log(`  stderr 末尾: ${maskCredentials(stderrTail) || '（空）'}`);
 };
+
+/** 地址里可能带 launch token，任何输出都不能把它打到终端或日志。 */
+const maskCredentials = (text) => String(text ?? '')
+    .replace(/([?&]token=)[^\s&"']+/g, '$1[REDACTED]')
+    .replace(/(token%3D)[^&\s"']+/gi, '$1[REDACTED]');
+
+/** 找到打包在桌面应用 app.asar 里的 DSH CLI 入口；找不到则按 PATH 上的 `dsh` 直接启动。 */
+function cliEntryFor(executable) {
+    // app.asar 是文件，asar 内部路径只有 Electron 的 asar-aware fs 能看见；
+    // 这里在普通 Node 里只用原生可查看的 app.asar 文件本身判断安装形态。
+    const archives = [
+        join(dirname(executable), 'resources', 'app.asar'),
+        join(dirname(executable), '..', 'Resources', 'app.asar'),
+    ];
+    for (const archive of archives) {
+        if (!existsSync(archive)) continue;
+        return join(archive, 'dsh', 'node_modules', '@deepseek-ai', 'dsh', 'lib', 'bin.js');
+    }
+    return null;
+}
+
+/** 只发请求读状态码与响应头，不读取/打印正文或 cookie 值；不跟随重定向。 */
+function httpProbe(target, timeoutMs = 8000) {
+    return new Promise((resolve, reject) => {
+        let url;
+        try {
+            url = new URL(target);
+        } catch (error) {
+            reject(error);
+            return;
+        }
+        const request = url.protocol === 'https:' ? httpsRequest : httpRequest;
+        const req = request(url, { method: 'GET', headers: { accept: 'text/html' }, timeout: timeoutMs }, (res) => {
+            const headerNames = [];
+            const setCookie = [];
+            for (let index = 0; index < res.rawHeaders.length; index += 2) {
+                const name = res.rawHeaders[index];
+                if (res.rawHeaders[index + 1] !== undefined && /^(location|set-cookie)$/i.test(name)) {
+                    headerNames.push(name.toLowerCase());
+                    if (name.toLowerCase() === 'set-cookie') setCookie.push(res.rawHeaders[index + 1]);
+                }
+            }
+            res.resume();
+            res.on('end', () => resolve({
+                status: res.statusCode ?? 0,
+                hasLocation: headerNames.includes('location'),
+                hasCookie: setCookie.length > 0,
+            }));
+        });
+        req.on('timeout', () => req.destroy(new Error('http probe timed out')));
+        req.on('error', reject);
+        req.end();
+    });
+}
+
+const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/**
+ * 在 add 后的临时 profile 上启动真实 DSH Web 宿主（`--no-open --port 0`，只监听本机），
+ * 验证 bundle 被接受并写出地址记录。返回后宿主会被结束，临时目录由外层清理。
+ */
+async function probeIsolatedHost() {
+    const recordFile = join(dshHome, 'siyuan-web-url.json');
+    const entry = cliEntryFor(executable);
+    const args = entry ? [entry, '--profile', profile, '--no-open', '--port', '0'] : ['--profile', profile, '--no-open', '--port', '0'];
+    const env = { ...process.env, DSH_HOME: dshHome };
+    if (entry || platform() === 'win32') env.ELECTRON_RUN_AS_NODE = '1';
+
+    const child = spawn(executable, args, { cwd: workDir, env, stdio: ['ignore', 'pipe', 'pipe'] });
+    let stdout = '';
+    let stderr = '';
+    let exited = false;
+    let exitCode = null;
+    let exitSignal = null;
+    let printedUrl = null;
+    const waitForExit = new Promise((resolve) => {
+        child.once('exit', (code, signal) => {
+            exited = true;
+            exitCode = code;
+            exitSignal = signal;
+            resolve();
+        });
+    });
+    child.stdout.on('data', (chunk) => {
+        stdout = (stdout + chunk).slice(-64_000);
+        const matches = stdout.match(/http:\/\/127\.0\.0\.1:\d+\/\?token=[A-Za-z0-9_\-%.~]+/g);
+        if (matches?.length) printedUrl = matches[matches.length - 1];
+    });
+    child.stderr.on('data', (chunk) => {
+        stderr = (stderr + chunk).slice(-64_000);
+    });
+
+    let saved = null;
+    const deadline = Date.now() + 30_000;
+    while (Date.now() < deadline && !exited) {
+        if (existsSync(recordFile)) {
+            try {
+                const parsed = JSON.parse(readFileSync(recordFile, 'utf8'));
+                if (parsed && typeof parsed.url === 'string' && typeof parsed.base === 'string') {
+                    saved = parsed;
+                    break;
+                }
+            } catch {
+                // 宿主正在原子替换临时文件：下一轮再读
+            }
+        }
+        await delay(200);
+    }
+    // 给 stdout 消费最后一行打印的时间（记录写出与入口打印在相邻的启动步骤）。
+    const printDeadline = Date.now() + 2000;
+    while (Date.now() < printDeadline && !printedUrl && !exited) await delay(50);
+
+    record(
+        '隔离 Web 宿主保持运行并写出地址记录',
+        saved !== null && !exited,
+        saved !== null ? `记录已生成（base=${maskCredentials(saved.base)}）宿主仍在运行` : maskCredentials(`宿主${exited ? `已退出（code=${exitCode}, signal=${exitSignal}）` : '超时未写出记录'}`) + ` · stdout 末尾: ${maskCredentials(stdout.trim().split(/\r?\n/).filter(Boolean).slice(-2).join(' | ')) || '（空）'}` + ` · stderr 末尾: ${maskCredentials(stderr.trim().split(/\r?\n/).filter(Boolean).slice(-2).join(' | ')) || '（空）'}`,
+    );
+    record(
+        '记录的 url 来自宿主打印的同一入口 URL',
+        saved !== null && printedUrl !== null && saved.url === printedUrl,
+        saved && printedUrl ? (saved.url === printedUrl ? '打印与记录一致（值已脱敏）' : '打印与记录不一致（值已脱敏）') : '缺少记录或入口打印（值已脱敏）',
+    );
+    record(
+        '记录保留旧字段并带本实例标记',
+        saved !== null
+            && typeof saved.base === 'string' && saved.base !== ''
+            && typeof saved.updatedAt === 'string' && !Number.isNaN(Date.parse(saved.updatedAt))
+            && typeof saved.pid === 'number' && typeof saved.instanceId === 'string' && saved.instanceId.length > 0,
+        saved ? `字段: ${Object.keys(saved).join(', ')}` : '无记录',
+    );
+    record(
+        '发布端没有出现可读性告警',
+        saved !== null && !/siyuan-trex[:\]]\s*could not publish web url/i.test(`${stdout}\n${stderr}`),
+        '日志只检查警告行；不含 token/地址',
+    );
+    record(
+        '宿主日志没有拒绝 bundle 或兼容性错误',
+        !/skipping profile bundle|is incompatible with dsh|Failed plugins|initial connection or tool synchronization failed/i.test(`${stdout}\n${stderr}\n${exitSignal ?? ''}`),
+        '未出现 bundle 拒绝、插件激活失败或 MCP 启动失败',
+    );
+
+    if (saved) {
+        let anonymous = null;
+        let authenticated = null;
+        try {
+            anonymous = await httpProbe(new URL(saved.base).href);
+        } catch {
+            anonymous = null;
+        }
+        try {
+            authenticated = await httpProbe(saved.url);
+        } catch {
+            authenticated = null;
+        }
+        record('无 token 访问根地址被拒绝（401）', anonymous?.status === 401, `status=${anonymous?.status ?? '请求失败'}`);
+        record(
+            '带 token 的入口地址可换到登录重定向与 cookie',
+            authenticated !== null
+                && authenticated.status >= 300 && authenticated.status < 400
+                && authenticated.hasLocation && authenticated.hasCookie,
+            authenticated
+                ? `status=${authenticated.status} location=${authenticated.hasLocation ? '有' : '无'} set-cookie=${authenticated.hasCookie ? '有' : '无'}`
+                : '请求失败',
+        );
+        record('发布期间及请求后宿主仍存活（思源内核缺席不致命）', !exited, exited ? `已退出 code=${exitCode} signal=${exitSignal}` : '仍运行');
+    }
+
+    if (!exited) {
+        try { child.kill('SIGTERM'); } catch { /* 已退出 */ }
+        await Promise.race([waitForExit, delay(5000)]);
+        if (!exited) {
+            try { child.kill('SIGKILL'); } catch { /* 已退出 */ }
+            await Promise.race([waitForExit, delay(2000)]);
+        }
+    }
+    if (exited) {
+        // 强制结束不会触发正常卸载清理；删除临时文件后由外层整体清理临时目录。
+    }
+}
 
 console.log(`\n  临时目录: ${workDir}`);
 console.log('  正在调用 helper（真实 DSH + pnpm，通常 1–5 秒）…\n');
@@ -143,7 +329,15 @@ const installedDir = join(profileDir, 'node_modules', BUNDLE_PACKAGE);
 record('node_modules 能解析到包', existsSync(join(installedDir, 'package.json')), installedDir);
 record('暂存副本已复制', existsSync(join(staged, 'package.json')), staged);
 
-// ── 第二步：remove（回归点：pnpm remove 只认包名，传路径会 exit 1）──
+// ── 第二步：在同一份隔离安装上启动真实 Web 宿主，验证 dsh-bundle 被接受并工作 ──
+console.log('\n  正在验证真实 DSH 0.3 Web 宿主加载 bundle（隔离 DSH_HOME，不碰当前 profile）…\n');
+if (added.reported?.ok === true) {
+    await probeIsolatedHost();
+} else {
+    record('隔离 Web 宿主保持运行并写出地址记录', false, '跳过：add 未成功');
+}
+
+// ── 第三步：remove（回归点：pnpm remove 只认包名，传路径会 exit 1）──
 console.log('\n  正在验证撤销：pnpm remove 必须用包名，不能用路径\n');
 const removed = callHelper('remove');
 record('remove 能启动', !removed.run.error, removed.run.error ? String(removed.run.error) : `退出码 ${removed.run.status}，耗时 ${removed.elapsed}ms`);

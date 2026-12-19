@@ -49,6 +49,37 @@ console.log('\n\x1b[1m▸ 记录带 token\x1b[0m');
     check('readDshWebUrl 也能拿到 base', readDshWebUrl(true)?.base, 'http://127.0.0.1:2653');
 }
 
+console.log('\n\x1b[1m▸ 新记录字段与 URL 校验\x1b[0m');
+{
+    // DSH 0.3 的写入端附带 instanceId 等额外字段；读取端须保持兼容并只返回旧结构。
+    put({
+        url: TOKEN_URL,
+        base: 'http://127.0.0.1:2653',
+        updatedAt: '2026-12-19T09:00:00.000Z',
+        pid: 4321,
+        instanceId: 'instance-abc',
+    });
+    check('带 instanceId 的记录仍为 ready', resolveDshEndpoint(true).kind, 'ready');
+    check('只暴露旧字段', JSON.stringify(readDshWebUrl(true)), JSON.stringify({
+        url: TOKEN_URL,
+        base: 'http://127.0.0.1:2653',
+        updatedAt: '2026-12-19T09:00:00.000Z',
+    }));
+    for (const [label, url] of [
+        ['非 http 协议', 'javascript:alert(1)//?token=x'],
+        ['文件协议', 'file:///C:/ts?token=x'],
+        ['带用户名密码', 'http://user:pass@127.0.0.1:2653/?token=x'],
+        ['空 token', 'http://127.0.0.1:2653/?token='],
+        ['多个 token', 'http://127.0.0.1:2653/?token=a&token=b'],
+        ['不是 URL', 'not a url ?token=x'],
+    ] as const) {
+        put({ url, base: 'http://127.0.0.1:2653' });
+        const endpoint = resolveDshEndpoint(true);
+        check(`${label} → missing`, endpoint.kind, 'missing');
+        check(`${label} → bad-record`, endpoint.kind === 'missing' ? endpoint.reason : '', 'bad-record');
+    }
+}
+
 console.log('\n\x1b[1m▸ 记录缺 token → bad-record（不做 base 兜底）\x1b[0m');
 {
     put({ url: 'http://127.0.0.1:2653', base: 'http://127.0.0.1:2653' });

@@ -10,7 +10,8 @@
  * 全部走思源内核自己的 HTTP API（会话里由 `mcp__siyuan__*` 提供），
  * 这样同一份能力在 DSH 之外的 MCP 客户端上也能用。
  *
- * `order: 60` 把这段放在 DSH 自己的工具说明之后、技能之前。
+ * DSH 0.3 把提示段按 `order` 升序排列（相同 order 再按名字）。这里保留
+ * `order: 60`，名字 `siyuan-reference` 保证排序稳定、不依赖注册顺序。
  */
 import { REFERENCE_SECTION } from './section.js'
 

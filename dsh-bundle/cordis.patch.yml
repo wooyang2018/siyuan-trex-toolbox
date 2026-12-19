@@ -1,16 +1,23 @@
 # SiYuan <-> DeepSeek Harness bundle.
 #
-# Three rows:
+# Four rows:
 #   1. siyuan-mcp         - bridges the running SiYuan kernel's built-in MCP
 #                           server into DSH, giving every session the
 #                           mcp__siyuan__* tools.
 #   2. siyuan-trex-skills - a second filesystem skill provider whose bundled
 #                           root is this package's ./skills directory.
 #   3. siyuan-web-url     - publishes this process's tokenized web URL so the
-#                           SiYuan sidebar can sign itself in.
+#                           SiYuan sidebar can sign itself in. This row asks
+#                           DSH's official entry-url event for the same token
+#                           URL the host publishes to local clients; it never
+#                           reads or builds credentials itself.
 #
 # The skill root is resolved from the installed package identity anchored at the
 # profile (Loader `baseUrl`), never as a path concatenated onto baseUrl.
+#
+# The MCP row must not refuse the whole bundle when SiYuan is not running:
+# failOnStartupError stays false and the DSH 0.3 reconnect policy retries a
+# bounded number of times. After exhaustion, reload the plugin or restart DSH.
 - insert:
     - id: siyuan-mcp
       name: '@deepseek-ai/dsh-mcp-client'
@@ -18,7 +25,12 @@
         serverName: siyuan
         transport: streamable-http
         url: http://127.0.0.1:6806/mcp
-        failOnStartupError: true
+        failOnStartupError: false
+        reconnect:
+          enabled: true
+          initialDelayMs: 500
+          maxDelayMs: 30000
+          maxAttempts: 10
     - id: siyuan-trex-skills
       name: '@deepseek-ai/dsh-skill-filesystem'
       config:

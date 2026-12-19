@@ -11,7 +11,7 @@ const plugin = await import('../../dsh-bundle/reference/index.js')
 
 console.log('\n\x1b[1m▸ 段契约\x1b[0m')
 check('名字固定', REFERENCE_SECTION.name, 'siyuan-reference')
-check('排在工具说明之后、技能之前', REFERENCE_SECTION.order, 60)
+check('保留显式排序位 order=60（不依赖注册顺序）', REFERENCE_SECTION.order, 60)
 check('禁止变量插值（文本里有尖括号与引号）', REFERENCE_SECTION.interpolate, false)
 assert(typeof REFERENCE_SECTION.text === 'string' && REFERENCE_SECTION.text.length > 200, '正文是一段非空说明')
 
