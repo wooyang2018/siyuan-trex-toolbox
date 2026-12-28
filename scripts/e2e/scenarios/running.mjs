@@ -27,6 +27,24 @@ function readInstalledVersion(home) {
     }
 }
 
+/**
+ * 插件实际内置的 bundle 版本号（面板的「内置」一栏读的是部署目录的 dsh-bundle）。
+ * 不能写死：dsh-bundle 升级（如 1.1.0 → 1.2.0）时断言要跟着走。
+ * 由 `settings-ui.mjs` 通过环境变量 `E2E_PLUGIN_DIR` 传入部署目录；缺省为仓库 dsh-bundle。
+ */
+function readBuiltInVersion() {
+    const dir = process.env.E2E_PLUGIN_DIR || join(process.cwd(), 'dsh-bundle');
+    try {
+        return JSON.parse(readFileSync(join(dir, 'dsh-bundle', 'package.json'), 'utf8')).version ?? null;
+    } catch {
+        try {
+            return JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8')).version ?? null;
+        } catch {
+            return null;
+        }
+    }
+}
+
 export async function scenarioRunning(cdp, { bundleSource, work }) {
     console.log('\n\x1b[1m▸ DSH 正在运行：被拦、就地换按钮、点继续才执行\x1b[0m');
 
@@ -48,8 +66,10 @@ export async function scenarioRunning(cdp, { bundleSource, work }) {
 
         assert((status?.desc ?? '').includes('DSH 运行中'),
             '状态行点明 DSH 正在运行', status?.desc);
+        const builtInVersion = readBuiltInVersion();
+        assert(Boolean(builtInVersion), '能读到插件内置的 bundle 版本', builtInVersion);
         check('摘要同时给出 bundle 版本差异',
-            (status?.desc ?? '').includes('0.9.0 → 内置 1.0.0'), true);
+            (status?.desc ?? '').includes(`0.9.0 → 内置 ${builtInVersion}`), true);
         assert(panel.rows.length <= 3, '没有因为「在运行」多出一行',
             `${panel.rows.length} 行：${panel.rows.map((r) => r.title).join(' | ')}`);
 
@@ -82,7 +102,7 @@ export async function scenarioRunning(cdp, { bundleSource, work }) {
 
         // update 不经过 helper（它只覆盖暂存副本里的文件），所以断言「文件真的换了」
         check('执行前 profile 里是旧版', beforeVersion, '0.9.0');
-        check('点继续之后 bundle 被真的更新了', readInstalledVersion(runningHome), '1.0.0');
+        check('点继续之后 bundle 被真的更新了', readInstalledVersion(runningHome), builtInVersion);
 
         assert((await panelSnapshot(cdp)).rows.length > 0, '执行完面板仍在正常渲染');
     } finally {
