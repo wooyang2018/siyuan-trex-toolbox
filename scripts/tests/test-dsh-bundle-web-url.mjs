@@ -1,20 +1,20 @@
 /**
- * dsh-bundle（DSH 0.3 入口 URL 发布）的验收测试
+ * dsh-bundle（DSH 0.4 入口 URL 发布）的验收测试
  *
- * 这是「思源侧读记录」之外的另一半：DSH 0.3 已不再从 connection 服务暴露
- * authenticatedUrl()，带 launch token 的地址由官方 webserver/entry-url 事件
- * 的提供者追加。这里用一个实现真实事件语义的 ctx 替身，驱动真实的
+ * 这是「思源侧读记录」之外的另一半：`siyuan-web-url` 只订阅官方的
+ * `webserver/entry-url` 事件，由令牌认证插件把带 launch token 的完整入口追加
+ * 到事件列表。这里用一个实现真实事件语义的 ctx 替身，驱动真实的
  * `dsh-bundle/index.js`，证明：
+ *   - 不声明任何注入依赖，不主动 emit，不读取 webServer / DSH_WEB_URL；
+ *   - 提供者在本插件之后注册也能被看到（微任务延后读取条目）；
  *   - 只把同 origin、同路径、恰好一个非空 token 的事件条目写进记录；
- *   - 提供者为空、只有无 token 地址、token 为空/多个、条目在别的 origin 时不写，
- *     也不会覆盖已有记录；不猜端口、不要 placeholder；
- *   - 监听器绑定阶段重试、刷新、卸载后不再写入、卸载只清理自己 instanceId 的记录；
- *   - 日志不包含 URL、token 或事件条目内容；记录经原子 rename 替换；
- *   - manifest 声明 engines.dsh，MCP 行关闭 failOnStartupError 并显式写出 DSH 0.3
- *     的重连参数。
+ *   - 没有事件、提供者为空、只有无 token 地址、token 为空/多个、条目在别的
+ *     origin 时不写，也不会覆盖已有记录；不猜端口、不要 placeholder；
+ *   - 多次有效事件以后一条为准；卸载后不再写入，且只清理自己 instanceId 的记录；
+ *   - 日志不包含 URL、token 或事件条目内容；记录经原子 rename 替换。
  *
- * 这不是真实宿主验收：真实 DSH 0.3 Web Host 的加载与 401/200 检查在
- * scripts/dsh/install-probe.mjs 中完成。这里约束发布端的逻辑与边界条件。
+ * 这里约束发布端的逻辑与边界条件。真实 DSH 0.4 Web 宿主的加载、入口一致性与
+ * 401/3xx 检查在 scripts/dsh/install-probe.mjs 中完成。
  */
 import {
     existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync,
@@ -30,13 +30,14 @@ const here = dirname(fileURLToPath(import.meta.url));
 const root = join(here, '..', '..');
 const bundleDir = join(root, 'dsh-bundle');
 
-const { apply, selectEntryUrl, inject } = await import('../../dsh-bundle/index.js');
+const bundleModule = await import('../../dsh-bundle/index.js');
+const { apply, selectEntryUrl } = bundleModule;
 
 console.log('\n\x1b[1m▸ manifest 与 patch 的兼容契约\x1b[0m');
 {
     const manifest = JSON.parse(readFileSync(join(bundleDir, 'package.json'), 'utf8'));
-    check('版本号为 1.1.0', manifest.version, '1.1.0');
-    check('engines.dsh 存在且精确', manifest.engines?.dsh, '>=0.3.0-rc.1 <0.4.0-0');
+    check('版本号为 1.2.0', manifest.version, '1.2.0');
+    check('engines.dsh 限定到 0.4 系列', manifest.engines?.dsh, '^0.4.0-rc.1');
     check('bundle patch 入口存在', manifest.dsh?.bundle?.patch, './cordis.patch.yml');
     const patch = readFileSync(join(bundleDir, 'cordis.patch.yml'), 'utf8');
     const mcp = patch.indexOf('id: siyuan-mcp');
@@ -56,8 +57,13 @@ console.log('\n\x1b[1m▸ manifest 与 patch 的兼容契约\x1b[0m');
         '引用提示行仍在 patch 中');
     assert(patch.includes('id: siyuan-web-url') && patch.includes("name: 'siyuan-trex-dsh-bundle'"),
         '地址发布行仍在 patch 中');
-    assert(!/connection\.authenticatedUrl\(|ctx\.connection\b/.test(readFileSync(join(bundleDir, 'index.js'), 'utf8')),
-        '发布端不再调用旧 connection API');
+    const source = readFileSync(join(bundleDir, 'index.js'), 'utf8');
+    assert(!/export\s+const\s+inject/.test(source), '发布端不再声明注入依赖');
+    assert(!/\bctx\.emit\b/.test(source), '发布端不再主动触发事件');
+    assert(!/\bgetOrigin\b/.test(source), '发布端不再读取监听器端口');
+    assert(!/\bDSH_WEB_URL\b/.test(source), '发布端不再读取环境变量兜底');
+    assert(!/\bsetTimeout\b|\bsetInterval\b/.test(source), '发布端不再自己计时');
+    assert(/ctx\.on\(\s*'webserver\/entry-url'/.test(source), '发布端订阅官方入口事件');
 }
 
 console.log('\n\x1b[1m▸ selectEntryUrl 只接受同源同路径的单个非空 token 条目\x1b[0m');
@@ -83,6 +89,11 @@ console.log('\n\x1b[1m▸ selectEntryUrl 只接受同源同路径的单个非空
 const BASE = 'http://127.0.0.1:54321/';
 const TOKEN_URL = 'http://127.0.0.1:54321/?token=TESTTOKEN_unit_abcdefghijklmnop';
 
+/**
+ * 造一个实现 Cordis 事件语义的宿主替身。官方令牌提供者也是监听器之一，
+ * 默认在本插件之后注册（`providerBeforeListener` 可反过来）；派发时按注册
+ * 顺序调用所有监听器，提供者把 token 条目追加到同一个列表。
+ */
 function makeHost(options = {}) {
     const work = options.work ?? mkdtempSync(join(tmpdir(), 'dsh-bundle-test-'));
     const outputFile = typeof options.outputFile === 'function'
@@ -90,50 +101,43 @@ function makeHost(options = {}) {
         : (options.outputFile ?? join(work, 'siyuan-web-url.json'));
     const warnings = [];
     const emitted = [];
-    let origin = options.origin ?? BASE;
     const listeners = new Set();
-    let bound = true;
     let disposeEffect = null;
-    let providers = options.providers ?? null;
-
-    const webServer = {
-        getOrigin() {
-            if (!bound) throw new Error('webserver: origin read before the listener bound a port');
-            return origin;
-        },
-    };
-
-    const emit = (target, name, ...args) => {
-        emitted.push({ name, args: args.slice(0, 1) });
-        if (name === 'webserver/entry-url') {
-            const [base, entries] = args;
-            // 模拟官方提供者：独立的一份条目；本插件没有注册监听器，不会自触发。
-            if (providers) providers(base, entries);
-            else entries.push({ label: 'dsh web', url: `${base.replace(/\/$/, '')}/?token=TESTTOKEN_unit_abcdefghijklmnop`, open: true });
-            for (const listener of listeners) listener(base, entries);
-        }
-    };
+    let provider = options.providers
+        ?? ((base, entries) => {
+            entries.push({ label: 'dsh web', url: `${base.replace(/\/$/, '')}/?token=TESTTOKEN_unit_abcdefghijklmnop`, open: true });
+        });
+    const providerListener = (base, entries) => provider(base, entries);
 
     const ctx = {
-        webServer,
         logger: { warn: (...args) => warnings.push(args.join(' ')) },
-        emit,
-        effect(fn) {
-            disposeEffect = fn();
-        },
+        emit(...args) { emitted.push(args[1]); },
+        effect(fn) { disposeEffect = fn(); },
         on(name, listener) {
-            listeners.add(listener);
+            if (name === 'webserver/entry-url') listeners.add(listener);
             return () => listeners.delete(listener);
         },
     };
 
     const config = options.config ? options.config(outputFile) : { outputFile };
     apply(ctx, config);
+    if (options.providerBeforeListener) {
+        const ordered = [providerListener, ...listeners];
+        listeners.clear();
+        for (const listener of ordered) listeners.add(listener);
+    } else {
+        listeners.add(providerListener);
+    }
+
+    // 模拟官方 WebApp 的入口收集：同步派发给全部监听器，提供者在其中追加条目。
+    const dispatch = (base = BASE) => {
+        const entries = [];
+        for (const listener of [...listeners]) listener(base, entries);
+    };
     return {
-        work, outputFile, warnings, emitted, ctx, webServer,
-        setOrigin(value) { origin = value; },
-        setBound(value) { bound = value; },
-        setProviders(value) { providers = value; },
+        work, outputFile, warnings, emitted, ctx, listeners,
+        dispatch,
+        setProviders(value) { provider = value; },
         dispose: async () => { if (typeof disposeEffect === 'function') await disposeEffect(); },
         readRecord() {
             try { return JSON.parse(readFileSync(outputFile, 'utf8')); } catch { return null; }
@@ -142,59 +146,71 @@ function makeHost(options = {}) {
     };
 }
 
-// mock.timers 接管全局 setTimeout/setInterval（含 setImmediate 的异步调度不会推进 I/O），
-// 而记录写入走真实 fs/promises 线程池；用 node:timers/promises 的真实短睡让事件循环
-// 跑完 mkdir → write → rename。全局定时器仍停在调用方 tick 指定的虚拟时刻。
+// 写入走真实 fs/promises 线程池；用 node:timers/promises 的真实短睡让事件循环跑完
+// 微任务 → mkdir → write → rename。全局定时器由 mock.timers 冻结，用来证明发布端
+// 不依赖任何定时器。
 const flush = async (rounds = 12) => {
     for (let i = 0; i < rounds; i++) await realSleep(8);
 };
 
-console.log('\n\x1b[1m▸ 正常发布、重试、刷新与不泄漏日志\x1b[0m');
+console.log('\n\x1b[1m▸ 只订阅事件：注册顺序、记录字段与不泄漏日志\x1b[0m');
 mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
 {
-    const savedEnv = process.env.DSH_WEB_URL;
-    delete process.env.DSH_WEB_URL;
-    const host = makeHost({ origin: BASE });
-    check('只 inject webServer（不再依赖 connection）', inject, ['webServer']);
-    check('注册了生命周期 effect', host.ctx ? 1 : 0, 1);
-    mock.timers.tick(1);
+    // 本插件先注册监听器，提供者后注册（第一次派发时才加入）——微任务延后读取保证看得到。
+    const host = makeHost();
+    check('没有注入依赖', bundleModule.inject, undefined);
+    host.dispatch();
     await flush();
     const record = host.readRecord();
-    assert(record !== null, '首次发布写出记录');
-    check('url 来自事件条目', record?.url, TOKEN_URL);
-    check('base 来自 getOrigin', record?.base, BASE);
+    assert(record !== null, '派发事件后写出记录');
+    check('url 来自提供者追加的事件条目', record?.url, TOKEN_URL);
+    check('base 来自事件参数', record?.base, BASE);
     check('保留 pid 字段', record?.pid, process.pid);
     assert(typeof record?.instanceId === 'string' && record.instanceId.length > 0, '记录带 instanceId');
     assert(Date.parse(record.updatedAt) > 0, 'updatedAt 是 ISO 时间');
     check('日志无告警', host.warnings, []);
-    assert(!JSON.stringify(host.warnings).includes('TESTTOKEN'), '日志不含 token');
-    check('以 emit 主动收集、没注册 entry-url 监听器', host.emitted.filter((e) => e.name === 'webserver/entry-url').length, 1);
+    check('不主动 emit', host.emitted, []);
 
-    // 过期记录不应因暂时读不到 origin 或没有候选而被删掉或覆盖。
-    const before = readFileSync(host.outputFile, 'utf8');
-    mock.timers.tick(500);
+    // 同一实例再次收到有效事件：以后一条为准，instanceId 不变。
+    const first = host.readRecord();
+    host.setProviders((base, entries) => {
+        entries.push({ label: 'dsh web', url: `${base.replace(/\/$/, '')}/?token=SECOND_unit_token`, open: true });
+    });
+    host.dispatch();
     await flush();
-    check('500ms 重试再次发布', host.emitted.filter((e) => e.name === 'webserver/entry-url').length, 2);
-    check('临时文件已清理', readdirSync(host.work).filter((n) => n.endsWith('.tmp')), []);
-
-    // 刷新周期：origin 变化后写出新地址
-    host.setOrigin('http://127.0.0.1:54322/');
-    mock.timers.tick(5 * 60 * 1000);
-    await flush();
-    const refreshed = host.readRecord();
-    check('刷新读取新的 origin', refreshed?.base, 'http://127.0.0.1:54322/');
-    check('刷新写入新条目', refreshed?.url, 'http://127.0.0.1:54322/?token=TESTTOKEN_unit_abcdefghijklmnop');
-    check('同一实例的 instanceId 不变', refreshed?.instanceId, record?.instanceId);
+    const second = host.readRecord();
+    check('后一条有效事件覆盖前一条', second?.url, `${BASE}?token=SECOND_unit_token`);
+    check('同一实例的 instanceId 不变', second?.instanceId, first?.instanceId);
 
     await host.dispose();
     check('卸载删除自己写的记录', existsSync(host.outputFile), false);
-    check('卸载清理后无临时文件残留', readdirSync(host.work).filter((n) => n.endsWith('.tmp')), []);
+    check('卸载后无临时文件残留', readdirSync(host.work).filter((n) => n.endsWith('.tmp')), []);
     host.cleanup();
-    if (savedEnv !== undefined) process.env.DSH_WEB_URL = savedEnv;
+
+    // 提供者先注册时也一样。
+    const first2 = makeHost({ providerBeforeListener: true });
+    first2.dispatch();
+    await flush();
+    check('提供者先注册时同样写出记录', first2.readRecord()?.url, TOKEN_URL);
+    await first2.dispose();
+    first2.cleanup();
 }
 
-console.log('\n\x1b[1m▸ 没有合格条目时不写、不覆盖、不猜端口\x1b[0m');
+console.log('\n\x1b[1m▸ 没有事件、没有合格条目时不写、不覆盖、不猜端口\x1b[0m');
 {
+    // 环境里有 DSH_WEB_URL 也不该被使用。
+    const savedEnv = process.env.DSH_WEB_URL;
+    process.env.DSH_WEB_URL = 'http://127.0.0.1:56000/';
+    const silent = makeHost();
+    mock.timers.tick(60000);
+    await flush();
+    check('只加载不派发事件：不写记录', existsSync(silent.outputFile), false);
+    check('也不发任何主动事件', silent.emitted, []);
+    await silent.dispose();
+    silent.cleanup();
+    if (savedEnv === undefined) delete process.env.DSH_WEB_URL;
+    else process.env.DSH_WEB_URL = savedEnv;
+
     for (const [label, providers] of [
         ['没有提供者', (_base, _entries) => {}],
         ['提供者只有无 token 地址', (_base, entries) => { entries.push({ label: 'clean', url: 'http://127.0.0.1:54321/' }); }],
@@ -203,7 +219,7 @@ console.log('\n\x1b[1m▸ 没有合格条目时不写、不覆盖、不猜端口
         ['提供者给别的 origin', (_base, entries) => { entries.push({ url: 'http://127.0.0.1:55000/?token=x' }); }],
     ]) {
         const host = makeHost({ providers });
-        mock.timers.tick(1);
+        host.dispatch();
         await flush();
         check(`${label}：不写记录`, existsSync(host.outputFile), false);
         await host.dispose();
@@ -211,76 +227,24 @@ console.log('\n\x1b[1m▸ 没有合格条目时不写、不覆盖、不猜端口
     }
 
     const host = makeHost();
-    mock.timers.tick(1);
+    host.dispatch();
     await flush();
-    const first = host.readRecord();
-    assert(first !== null, '先写入一条有效记录');
     const validRaw = readFileSync(host.outputFile, 'utf8');
     host.setProviders((_base, _entries) => {});
-    const emittedBefore = host.emitted.filter((e) => e.name === 'webserver/entry-url').length;
-    mock.timers.tick(5 * 60 * 1000);
+    host.dispatch();
     await flush();
-    assert(host.emitted.filter((e) => e.name === 'webserver/entry-url').length > emittedBefore, '刷新确实尝试过收集');
     check('没有合格条目时保留上一条有效记录原样', readFileSync(host.outputFile, 'utf8'), validRaw);
     await host.dispose();
     host.cleanup();
 }
 
-console.log('\n\x1b[1m▸ getOrigin 尚未绑定：重试阶梯、DSH_WEB_URL 兜底、不写无来源记录\x1b[0m');
-{
-    // 真实 DSH 运行环境可能已注入 DSH_WEB_URL；本段先清掉，验证「没有绑定也没有兜底」。
-    const inherited = process.env.DSH_WEB_URL;
-    delete process.env.DSH_WEB_URL;
-    const host = makeHost();
-    host.setBound(false);
-    mock.timers.tick(1);
-    await flush();
-    check('监听器未绑定时不写', existsSync(host.outputFile), false);
-    mock.timers.tick(500);
-    await flush();
-    check('第二次重试仍不写', existsSync(host.outputFile), false);
-    mock.timers.tick(1500);
-    await flush();
-    check('第三次重试仍不写', existsSync(host.outputFile), false);
-    host.setBound(true);
-    mock.timers.tick(4000);
-    await flush();
-    assert(host.readRecord() !== null, '监听器绑定后重试成功写出');
-    await host.dispose();
-    host.cleanup();
-
-    process.env.DSH_WEB_URL = 'http://127.0.0.1:56000/';
-    const fallback = makeHost({ origin: 'http://127.0.0.1:54321/', config: (out) => ({ outputFile: out }) });
-    fallback.setBound(false);
-    mock.timers.tick(1);
-    await flush();
-    check('无 getOrigin 时用 DSH_WEB_URL 作为 base', fallback.readRecord()?.base, 'http://127.0.0.1:56000/');
-    check('事件条目按该 base 收集', fallback.readRecord()?.url, 'http://127.0.0.1:56000/?token=TESTTOKEN_unit_abcdefghijklmnop');
-    await fallback.dispose();
-    fallback.cleanup();
-
-    delete process.env.DSH_WEB_URL;
-    const noBase = makeHost({ config: (out) => ({ outputFile: out }) });
-    noBase.setBound(false);
-    mock.timers.tick(1);
-    await flush();
-    check('没有监听器也没有 DSH_WEB_URL 时不写', existsSync(noBase.outputFile), false);
-    await noBase.dispose();
-    noBase.cleanup();
-    if (inherited !== undefined) process.env.DSH_WEB_URL = inherited;
-}
-
-console.log('\n\x1b[1m▸ 卸载后挂起的发布不再写入；失败日志不含敏感内容\x1b[0m');
+console.log('\n\x1b[1m▸ 卸载后挂起的微任务不再写入；失败日志不含敏感内容\x1b[0m');
 {
     const host = makeHost();
-    host.setBound(false);
-    mock.timers.tick(1); // 第一次尝试：未绑定，无写入
+    host.dispatch(); // 监听器回调里排了一个微任务，此时尚未执行
+    await host.dispose(); // 立刻卸载：排队的发布必须被丢弃
     await flush();
-    await host.dispose(); // 正常卸载，后面挂着的 500ms 定时器必须不能再写
-    host.setBound(true);
-    mock.timers.tick(60000);
-    await flush();
-    check('卸载后挂起任务不重建记录', existsSync(host.outputFile), false);
+    check('卸载后挂起的微任务不重建记录', existsSync(host.outputFile), false);
     host.cleanup();
 
     const broken = makeHost({
@@ -288,7 +252,7 @@ console.log('\n\x1b[1m▸ 卸载后挂起的发布不再写入；失败日志不
             entries.push({ url: `${base.replace(/\/$/, '')}/?token=SECRET_SHOULD_NOT_LOG`, open: true });
         },
     });
-    mock.timers.tick(1);
+    broken.dispatch();
     await flush();
     assert(broken.readRecord()?.url?.includes('SECRET_SHOULD_NOT_LOG'), '测试前提：已写出带 token 的记录');
     check('写入成功无告警', broken.warnings, []);
@@ -296,7 +260,7 @@ console.log('\n\x1b[1m▸ 卸载后挂起的发布不再写入；失败日志不
     const dirTarget = makeHost({ outputFile: (work) => join(work, 'nested-dir') });
     const blockedFile = join(dirTarget.work, 'nested-dir');
     mkdirSync(blockedFile, { recursive: true });
-    mock.timers.tick(1);
+    dirTarget.dispatch();
     await flush();
     assert(dirTarget.warnings.length >= 1, '写失败时有告警');
     assert(!JSON.stringify(dirTarget.warnings).includes('TESTTOKEN'), '写失败告警不含 token');
@@ -309,12 +273,12 @@ console.log('\n\x1b[1m▸ 卸载后挂起的发布不再写入；失败日志不
 
     // 自有记录被外部实例更新后卸载：不删除不属于本实例的 instanceId 文件。
     const shared = makeHost();
-    mock.timers.tick(1);
+    shared.dispatch();
     await flush();
     const own = shared.readRecord();
     assert(own !== null && typeof own.instanceId === 'string', '已写出自己的记录');
     const other = makeHost({ outputFile: shared.outputFile, work: shared.work, keepDir: true });
-    mock.timers.tick(1);
+    other.dispatch();
     await flush();
     const replaced = shared.readRecord();
     assert(replaced !== null && replaced.instanceId !== own.instanceId, '另一实例 B 已覆盖记录');
@@ -324,15 +288,28 @@ console.log('\n\x1b[1m▸ 卸载后挂起的发布不再写入；失败日志不
     check('B 卸载后记录被删除', existsSync(shared.outputFile), false);
     rmSync(shared.work, { recursive: true, force: true });
 }
+
 console.log('\n\x1b[1m▸ 记录文件权限与写入形态\x1b[0m');
 {
     const host = makeHost();
-    mock.timers.tick(1);
+    host.dispatch();
     await flush();
     assert(statSync(host.outputFile).size > 0, '写出非空 JSON 记录');
     check('目录里只剩目标记录（临时文件已 rename）', readdirSync(host.work), ['siyuan-web-url.json']);
     await host.dispose();
     host.cleanup();
+
+    // 已有记录时，新的有效事件经原子替换更新，不留临时文件。
+    const replaced = makeHost();
+    const stale = JSON.stringify({ url: 'http://127.0.0.1:1/?token=STALE', base: 'http://127.0.0.1:1/', updatedAt: 'old', instanceId: 'old' });
+    writeFileSync(replaced.outputFile, stale, 'utf8');
+    replaced.dispatch();
+    await flush();
+    check('有效事件替换旧实例的记录', replaced.readRecord()?.url, TOKEN_URL);
+    check('替换后目录里只有目标记录', readdirSync(replaced.work), ['siyuan-web-url.json']);
+    await replaced.dispose();
+    check('卸载只删除自己替换后的记录', existsSync(replaced.outputFile), false);
+    replaced.cleanup();
 }
 mock.timers.reset();
 

@@ -5,8 +5,10 @@
  * 才会下发签名 cookie；token 不落盘、`DSH_WEB_URL` 里也是干净地址。思源侧栏
  * 的 webview 是独立的 cookie 罐，因此拿不到那张 cookie。
  *
- * `dsh-bundle` 里的 `siyuan-web-url` 行向 DSH 的官方入口 URL 事件索取
- * 带 token 的地址并写到 `~/.dsh/siyuan-web-url.json`（DSH 0.3 起）。
+ * `dsh-bundle` 里的 `siyuan-web-url` 行只订阅 DSH 的官方入口 URL 事件，
+ * 等宿主把带 token 的地址宣布出来后写到 `~/.dsh/siyuan-web-url.json`
+ * （DSH 0.4 起）。事件在宿主启动就绪时派发一次，后装或更新的 bundle 需重启
+ * DSH 才会得到记录；它与本文件的读取端之间只有这一个文件契约。
  * 这里只负责读它：记录只有 0600 权限，值随进程退出即失效。
  *
  * 这个文件是「我还活着」的广告（带 pid、instanceId，正常卸载时由写入它的

@@ -89,9 +89,9 @@ A feature-rich SiYuan Note plugin that integrates various practical tools to enh
 | `siyuan-mcp` 行 | 接入思源内核内置 MCP 服务，会话获得 `mcp__siyuan__*` 工具（笔记本、文档、块、属性、SQL、搜索、资源） |
 | `siyuan-trex-skills` 行 | 注册随包分发的 3 个思源技能，输入 `/` 即可加载 |
 | `siyuan-reference` 行 | 向会话注入块引用 `<siyuan-block …/>` 的读法约定（只读提示，不碰数据） |
-| `siyuan-web-url` 行 | 通过 DSH 0.3 的 `webserver/entry-url` 官方入口事件取带 launch token 的地址，写到 `~/.dsh/siyuan-web-url.json` 供 AI 侧边栏登录 |
+| `siyuan-web-url` 行 | 只订阅 DSH 0.4 的 `webserver/entry-url` 官方入口事件，把宿主宣布的带 launch token 地址写到 `~/.dsh/siyuan-web-url.json` 供 AI 侧边栏登录；不主动索取地址，也不猜端口 |
 
-技能全部来自上游 `siyuan-skills`（人工快照，见 [VENDOR.md](dsh-bundle/VENDOR.md)）：`siyuan-markup`、`siyuan-knowledge`、`siyuan-flashcard`。bundle 声明 `engines.dsh: ">=0.3.0-rc.1 <0.4.0-0"`，DSH 0.3 系列接受，0.2.x / 0.4+ 被版本门禁拒绝；`siyuan-mcp` 在思源未启动时不会拖垮整个 bundle，而会按显式的重连策略有限重试（默认 10 次，耗尽后需重载插件或重启 DSH）。
+技能全部来自上游 `siyuan-skills`（人工快照，见 [VENDOR.md](dsh-bundle/VENDOR.md)）：`siyuan-markup`、`siyuan-knowledge`、`siyuan-flashcard`。bundle 声明 `engines.dsh: "^0.4.0-rc.1"`，DSH 0.4 系列接受，0.3.x 及更早或 0.5+ 被版本门禁拒绝；`siyuan-mcp` 在思源未启动时不会拖垮整个 bundle，而会按显式的重连策略有限重试（默认 10 次，耗尽后需重载插件或重启 DSH）。`siyuan-web-url` 只在 DSH 启动就绪后收到一次入口事件，因此安装、启用或更新 bundle 后都要重启 DSH 才会生成新地址记录。
 
 安装后在 DSH 的「插件」页添加本仓库的 `dsh-bundle` 目录即可，重启会话生效。
 全新机器上也可以反过来：装好本思源插件后，到「AI 侧边栏」设置里点「接入 DSH」（DSH 程序路径会自动探测；探测不到就点「选择程序…」用系统文件选择器选，Windows 选 `DeepSeek Harness.exe`、macOS 选 `DeepSeek Harness.app`），插件会自带 `dsh-bundle` 并调 DSH 自己的安装流程写入 profile（需先退出 DSH）。

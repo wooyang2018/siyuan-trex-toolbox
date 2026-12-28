@@ -11,14 +11,14 @@
  *   临时目录/stage/siyuan-trex-dsh-bundle ← 模拟插件里的 dsh-bundle
  *   ELECTRON_RUN_AS_NODE=1 "<DSH 可执行文件>" scripts/dsh/install-helper.mjs
  *
- * 断言这些事（每一条都对应一个曾经真实坏掉的点或 DSH 0.3 的兼容边界）：
+ * 断言这些事（每一条都对应一个曾经真实坏掉的点或 DSH 0.4 的兼容边界）：
  *   1. helper 把结论写进了 resultFile —— `runCli` 以 `process.exit` 收尾，
  *      它后面那行 `report({ok:true})` 永远不会执行，stdout 只有 pnpm 的噪音；
  *   2. add 之后 profile 的 `dependencies` 里出现这个包，`node_modules` 能解析到；
  *   3. `dsh.profile.bundles` 里也出现这个包 —— 是 DSH 自己的 `reconcile()`
  *      写的，所以插件侧那一步只是兜底；
  *   3b. 从同一份隔离安装里启动真实 Web 宿主：bundle 被接受、`siyuan-web-url`
- *       用 DSH 0.3 的官方入口事件写出带 token 的记录（打印地址与记录一致），
+ *       只订阅官方入口事件就写出带 token 的记录（打印地址与记录一致），
  *       无 token 访问根地址得到 401、带记录的地址得到重定向和 cookie，
  *       且思源内核缺席不会让宿主退出或拒绝整个 bundle；
  *   4. **remove 走得通**：pnpm remove 只认包名，传暂存目录路径会直接 exit 1
@@ -87,7 +87,7 @@ mkdirSync(profileDir, { recursive: true });
 writeFileSync(pkgFile, `${JSON.stringify({
     name: `dsh-profile-${profile}`,
     private: true,
-    // 与真实 Desktop/Web 宿主同形的基线：有 webServer 才承载 siyuan-web-url。
+    // 与真实 Desktop/Web 宿主同形的基线：WebApp 负责在就绪后派发入口事件。
     dsh: { profile: { bundles: ['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-web-app'] } },
 }, null, 2)}\n`, 'utf8');
 cpSync(bundleSource, staged, { recursive: true });
@@ -234,7 +234,7 @@ async function probeIsolatedHost() {
         }
         await delay(200);
     }
-    // 给 stdout 消费最后一行打印的时间（记录写出与入口打印在相邻的启动步骤）。
+    // 记录与入口都由同一次事件产生；给 stdout 消费最后一行打印的时间。
     const printDeadline = Date.now() + 2000;
     while (Date.now() < printDeadline && !printedUrl && !exited) await delay(50);
 
@@ -290,7 +290,7 @@ async function probeIsolatedHost() {
                 ? `status=${authenticated.status} location=${authenticated.hasLocation ? '有' : '无'} set-cookie=${authenticated.hasCookie ? '有' : '无'}`
                 : '请求失败',
         );
-        record('发布期间及请求后宿主仍存活（思源内核缺席不致命）', !exited, exited ? `已退出 code=${exitCode} signal=${exitSignal}` : '仍运行');
+    record('发布及请求验证后宿主仍存活（思源内核缺席不致命）', !exited, exited ? `已退出 code=${exitCode} signal=${exitSignal}` : '仍运行');
     }
 
     if (!exited) {
@@ -330,7 +330,7 @@ record('node_modules 能解析到包', existsSync(join(installedDir, 'package.js
 record('暂存副本已复制', existsSync(join(staged, 'package.json')), staged);
 
 // ── 第二步：在同一份隔离安装上启动真实 Web 宿主，验证 dsh-bundle 被接受并工作 ──
-console.log('\n  正在验证真实 DSH 0.3 Web 宿主加载 bundle（隔离 DSH_HOME，不碰当前 profile）…\n');
+console.log('\n  正在验证真实 DSH 0.4 Web 宿主加载 bundle（隔离 DSH_HOME，不碰当前 profile）…\n');
 if (added.reported?.ok === true) {
     await probeIsolatedHost();
 } else {

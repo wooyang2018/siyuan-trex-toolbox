@@ -2,34 +2,26 @@
  * Publishes this process's tokenized web URL so other local apps can open the
  * DeepSeek Harness web GUI.
  *
- * DeepSeek Harness 0.3 moved the launch-token URL behind its own
- * `webserver/entry-url` event. `connection` no longer exposes
- * `authenticatedUrl()`: the token authentication plugin appends the launch token
- * to the entries it appends to that event's list. This row is a collector, not a
- * credential reader: it asks the host for the entries for the advertised base
- * URL and accepts only a same-origin, same-path entry carrying exactly one
- * non-empty `token` query parameter. No entry means no record; the sidebar then
- * reports that no address is known instead of guessing a port or minting a URL.
+ * DeepSeek Harness announces its web entries through the official
+ * `webserver/entry-url` event once, after startup settles. The token
+ * authentication plugin contributes the launch-token URL by appending to the
+ * entries the host passes to that event. This row only subscribes to the
+ * event; it never asks the host for a URL, reads credentials, or builds one.
+ * It accepts only a same-origin, same-path entry carrying exactly one non-empty
+ * `token` query parameter. No acceptable entry means no record; the sidebar
+ * then reports that no address is known instead of guessing a port.
  *
- * The base URL itself comes from the running web listener when it is bound.
- * `getOrigin()` throws until then, hence the retry ladder. `DSH_WEB_URL` is only
- * a fallback for hosts where the listener origin is not directly readable.
+ * The host dispatches the event synchronously. This row defers reading the
+ * entries by a microtask so it sees contributions from listeners registered
+ * after it, regardless of plugin discovery order.
  */
 import { randomUUID } from 'node:crypto'
 import { mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 
-/** The web listener must exist before this plugin can run. */
-export const inject = ['webServer']
-
-/** How soon and how often to retry while the listener binds. */
-const RETRY_DELAYS_MS = [0, 500, 2000, 6000, 15000]
-/** Slow refresh, so a re-created web listener or entry list is picked up. */
-const REFRESH_MS = 5 * 60 * 1000
-
 /**
- * Pick the entry URL for `base` from the entries collected through
+ * Pick the entry URL for `base` from the entries contributed to
  * `webserver/entry-url`. A DSH token entry is complete and self-identifying:
  * same origin and path as the advertised base, no userinfo, and exactly one
  * non-empty `token` query parameter. Anything else is ignored.
@@ -69,7 +61,7 @@ export function selectEntryUrl(entries, base) {
 
 /**
  * @param {object} ctx Cordis plugin context
- * @param {{ baseUrl?: string, outputFile?: string }} [config]
+ * @param {{ outputFile?: string }} [config]
  */
 export function apply(ctx, config = {}) {
   const home = process.env.DSH_HOME || join(homedir(), '.dsh')
@@ -82,36 +74,8 @@ export function apply(ctx, config = {}) {
     ctx.logger?.warn?.('siyuan-trex: could not publish web url')
   }
 
-  const readOrigin = () => {
-    if (config.baseUrl) return config.baseUrl
-    try {
-      const web = ctx.webServer ?? (typeof ctx.get === 'function' ? ctx.get('webServer') : undefined)
-      if (web && typeof web.getOrigin === 'function') {
-        const origin = web.getOrigin()
-        if (typeof origin === 'string' && /^https?:\/\//.test(origin)) return origin
-      }
-    } catch {
-      // 监听器还没绑定端口：交给下一次重试
-    }
-    const advertised = process.env.DSH_WEB_URL
-    return typeof advertised === 'string' && advertised !== '' ? advertised : null
-  }
-
-  const collectEntryUrl = (base) => {
-    const entries = []
-    // DSH's own web-app and remote-connection collect entries this way: emit on
-    // the webServer object with the advertised base and a fresh mutable list.
-    ctx.emit(ctx.webServer, 'webserver/entry-url', base, entries)
-    return selectEntryUrl(entries, base)
-  }
-
-  const publishOnce = async () => {
+  const publishOnce = async (url, base) => {
     if (disposed) return
-    const base = readOrigin()
-    // 拿不到真实端口就不写：写一个猜的端口只会让侧栏连错地方。
-    if (base === null) return
-    const url = collectEntryUrl(base)
-    if (url === null || disposed) return
     const record = {
       url,
       base,
@@ -135,11 +99,23 @@ export function apply(ctx, config = {}) {
     }
   }
 
-  const publish = () => {
-    // Serialize overlapping refreshes. A failure in one publish stays inside
-    // this chain and never becomes an unhandled rejection.
-    writeChain = writeChain.then(() => publishOnce().catch(warn))
+  const publish = (url, base) => {
+    // Serialize overlapping `webserver/entry-url` events. A failure in one
+    // publish stays inside this chain and never becomes an unhandled rejection.
+    writeChain = writeChain.then(() => publishOnce(url, base)).catch(warn)
     return writeChain
+  }
+
+  const onEntryUrl = (base, entries) => {
+    // The host dispatches entry-url synchronously and every contributor
+    // appends to `entries` in listener order. Read after the dispatch ends so
+    // contributions from listeners registered later are included too.
+    Promise.resolve().then(() => {
+      if (disposed) return
+      const url = selectEntryUrl(entries, base)
+      if (url === null) return
+      void publish(url, base)
+    })
   }
 
   const cleanup = async () => {
@@ -155,14 +131,13 @@ export function apply(ctx, config = {}) {
     }
   }
 
-  const timers = RETRY_DELAYS_MS.map((delay) => setTimeout(() => { void publish() }, delay))
-  const refresh = setInterval(() => { void publish() }, REFRESH_MS)
-
-  ctx.effect(() => () => {
-    for (const timer of timers) clearTimeout(timer)
-    clearInterval(refresh)
+  ctx.effect(() => {
+    const off = ctx.on('webserver/entry-url', onEntryUrl)
+    return () => {
+      if (typeof off === 'function') off()
+      return cleanup()
+    }
     // 记录是「我还活着」的广告，不是缓存。正常卸载时只有本实例写下的那份
     // 才删除；崩溃留下的残留由思源侧的地址探测兜底。
-    return cleanup()
   })
 }

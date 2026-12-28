@@ -7,10 +7,11 @@
 #   2. siyuan-trex-skills - a second filesystem skill provider whose bundled
 #                           root is this package's ./skills directory.
 #   3. siyuan-web-url     - publishes this process's tokenized web URL so the
-#                           SiYuan sidebar can sign itself in. This row asks
-#                           DSH's official entry-url event for the same token
-#                           URL the host publishes to local clients; it never
-#                           reads or builds credentials itself.
+#                           SiYuan sidebar can sign itself in. This row
+#                           subscribes to DSH's official entry-url event for
+#                           the same token URL the host publishes to local
+#                           clients; it never reads or builds credentials
+#                           itself.
 #
 # The skill root is resolved from the installed package identity anchored at the
 # profile (Loader `baseUrl`), never as a path concatenated onto baseUrl.
@@ -37,10 +38,11 @@
         providerName: siyuan-trex
         includeDefaultRoots: true
         bundledSkillDir: !!js process.getBuiltinModule('node:path').join(process.getBuiltinModule('node:path').dirname(process.getBuiltinModule('node:module').createRequire(baseUrl).resolve('siyuan-trex-dsh-bundle/package.json')), 'skills')
-    # Writes this process's tokenized web URL to ~/.dsh/siyuan-web-url.json.
-    # The SiYuan sidebar webview keeps its own cookie jar, so it needs that URL
-    # once per launch token to sign itself in. See index.js for the reasoning,
-    # including why the port is read from the running listener instead of assumed.
+    # Subscribes to DSH's entry-url event and writes the contributed tokenized
+    # web URL to ~/.dsh/siyuan-web-url.json. The SiYuan sidebar webview keeps
+    # its own cookie jar, so it needs that URL once per launch token to sign
+    # itself in. The event fires once after startup settles; a newly loaded or
+    # updated row needs a DSH restart to receive it. See index.js for details.
     - id: siyuan-web-url
       name: 'siyuan-trex-dsh-bundle'
 
