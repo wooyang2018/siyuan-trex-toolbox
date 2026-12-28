@@ -9,6 +9,7 @@
 import { showMessage } from 'siyuan';
 
 import { buildDockLayout, type DockLayout } from './dock-layout';
+import { applyPlaceholder, type DockOverlayState } from './dock-copy';
 import { injectTextToWebview, injectTextToWebviewComposer } from './inject-text';
 import type { DshEndpoint } from './dsh-token';
 import { captureSelectedText, selectionOffsets } from './drag-payload';
@@ -205,36 +206,23 @@ export class DockController {
     // ===== 状态显示（等待 / 媒体）=====
 
     /**
-     * 覆盖层状态。
+     * 未就绪占位的状态。
      *
-     * - `waiting`：有地址但加载失败，正在重试（搭配 startRetry 自动恢复）
+     * - `waiting`：有地址，正在加载或加载失败后自动重试
      * - `auth`   ：有地址，但页面回的是 DSH 的 401 认证页
      * - `missing`：**连地址都没有**（DSH 未启动 / 未加载 siyuan-web-url 行 / 未接入）
      * - `media`  ：加载成功且可用
+     *
+     * 三种未就绪状态共用同一个占位（图标 + 单行标题 + 单行提示），文案与
+     * 按钮显隐由 `applyPlaceholder` 按状态写入；不再渲染地址或 token。
      */
-    private setOverlay(state: 'waiting' | 'auth' | 'missing' | 'media'): void {
-        const { waitingEl, authEl, authTitleEl, authDetailEl, authOpenBtn } = this.layout;
-
-        if (state === 'waiting') {
-            waitingEl.querySelector<HTMLElement>('.ai-url')!.textContent = this.currentTarget;
-        }
-        waitingEl.style.display = state === 'waiting' ? 'flex' : 'none';
-        authEl.style.display = state === 'auth' || state === 'missing' ? 'flex' : 'none';
-
-        if (state === 'auth') {
-            authTitleEl.textContent = 'DeepSeek Harness 还没接上';
-            authDetailEl.innerHTML =
-                '到「插件设置 → AI 侧边栏 → 接入 DeepSeek Harness」做一次接入，' +
-                '之后侧栏会自动拿到地址。<br>（接入需要先退出 DeepSeek Harness）';
-            authOpenBtn.style.display = '';
-        } else if (state === 'missing') {
-            authTitleEl.textContent = '还没有拿到 DeepSeek Harness 的地址';
-            authDetailEl.innerHTML =
-                '先确认 DeepSeek Harness 已启动、并且加载了 <code>siyuan-web-url</code> 行；<br>' +
-                '若尚未接入，到「插件设置 → AI 侧边栏 → 接入 DeepSeek Harness」完成一次接入。';
-            // 没有地址时「用浏览器打开」无意义
-            authOpenBtn.style.display = 'none';
-        }
+    private setOverlay(state: DockOverlayState): void {
+        applyPlaceholder({
+            root: this.layout.placeholderEl,
+            title: this.layout.placeholderTitleEl,
+            hint: this.layout.placeholderHintEl,
+            browserButton: this.layout.browserOpenBtn,
+        }, state);
     }
 
     /**
@@ -278,7 +266,7 @@ export class DockController {
     }
 
     private bindAuthPanel(): void {
-        this.layout.authOpenBtn.addEventListener('click', () => this.openExternally());
+        this.layout.browserOpenBtn.addEventListener('click', () => this.openExternally());
     }
 
     /** 用系统浏览器打开（那边可能已有有效 cookie） */

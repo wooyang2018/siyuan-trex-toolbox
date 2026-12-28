@@ -8,23 +8,25 @@
 export interface DockLayout {
     mediaContainer: HTMLDivElement;
     dropHint: HTMLDivElement;
-    waitingEl: HTMLDivElement;
-    /** 认证/无地址时的说明面板（文案由控制器按状态写入） */
-    authEl: HTMLDivElement;
-    authTitleEl: HTMLDivElement;
-    authDetailEl: HTMLDivElement;
-    authOpenBtn: HTMLButtonElement;
+    /**
+     * 未就绪占位（等待 / 未获取地址 / 需要登录共用）。
+     * 标题、提示与按钮显隐由 `applyPlaceholder` 按状态写入。
+     */
+    placeholderEl: HTMLDivElement;
+    placeholderTitleEl: HTMLDivElement;
+    placeholderHintEl: HTMLDivElement;
+    browserOpenBtn: HTMLButtonElement;
 }
 
 export function buildDockLayout(useWebview: boolean): DockLayout {
-    // 等待层基础定位样式
+    // 占位层基础定位样式
     const overlayBase =
         'position:absolute;top:0;left:0;width:100%;height:100%;' +
         'flex-direction:column;align-items:center;justify-content:center;padding:20px;' +
         'text-align:center;color:var(--b3-theme-on-surface);' +
         'background-color:var(--b3-theme-background);z-index:';
 
-    // 等待层 SVG 图标（info 圆圈）
+    // 占位 SVG 图标（info 圆圈）
     const infoIcon =
         `<svg style="width:48px;height:48px;margin-bottom:16px;opacity:0.6;"` +
         ` viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">` +
@@ -54,40 +56,28 @@ export function buildDockLayout(useWebview: boolean): DockLayout {
            <span>松开鼠标，选中文本或块引用将复制到剪贴板</span>
            <span style="font-size:11px;opacity:0.7;">在 AI 输入框中 Ctrl+V 粘贴即可</span>`;
 
-    // ── 等待容器（z-index:10，URL 未配置或加载失败时显示）──
-    const waitingEl = document.createElement('div');
-    waitingEl.style.cssText = 'display:flex;' + overlayBase + '10;';
-    waitingEl.innerHTML = infoIcon + `
-        <div style="font-size:16px;font-weight:500;margin-bottom:8px;">请先启动 AI Agent Web</div>
-        <div style="font-size:14px;opacity:0.7;margin-bottom:16px;">等待服务启动中...</div>
-        <div class="ai-url" style="font-size:12px;opacity:0.5;font-family:monospace;word-break:break-all;"></div>
-        <div style="font-size:11px;opacity:0.45;margin-top:14px;line-height:1.7;max-width:340px;">
-            DeepSeek Harness 需要带 token 的地址：从 <code>dsh web</code> 的启动输出里
-            复制整条 URL（含 <code>?token=</code>）填到设置里。<br>
-            首次打开会换取 cookie，之后 30 天内用不带 token 的地址也能连上。
-        </div>`;
+    // ── 未就绪占位（z-index:10，低于拖拽覆盖层）──
+    // 只有图标、单行标题、单行提示；仅「需要登录」额外挂一个按钮。
+    const placeholderEl = document.createElement('div');
+    placeholderEl.style.cssText = 'display:none;' + overlayBase + '10;';
+    placeholderEl.innerHTML = infoIcon +
+        `<div class="dsh-placeholder-title" style="font-size:15px;font-weight:500;margin-bottom:6px;line-height:1.4;"></div>` +
+        `<div class="dsh-placeholder-hint" style="font-size:12px;opacity:0.7;line-height:1.7;max-width:340px;"></div>`;
 
-    // ── 认证/无地址说明面板（文案由控制器按状态写入）──
-    const authEl = document.createElement('div');
-    authEl.style.cssText = 'display:none;' + overlayBase + '11;';
-    authEl.innerHTML = infoIcon +
-        `<div class="auth-title" style="font-size:15px;font-weight:500;margin-bottom:6px;"></div>` +
-        `<div class="auth-detail" style="font-size:12px;opacity:0.7;line-height:1.7;margin-bottom:14px;max-width:340px;"></div>`;
+    const placeholderTitleEl = placeholderEl.querySelector<HTMLDivElement>('.dsh-placeholder-title')!;
+    const placeholderHintEl = placeholderEl.querySelector<HTMLDivElement>('.dsh-placeholder-hint')!;
 
-    const authTitleEl = authEl.querySelector<HTMLDivElement>('.auth-title')!;
-    const authDetailEl = authEl.querySelector<HTMLDivElement>('.auth-detail')!;
+    const browserOpenBtn = document.createElement('button');
+    browserOpenBtn.className = 'b3-button b3-button--outline';
+    browserOpenBtn.style.cssText = 'margin-top:14px;padding:4px 14px;height:28px;cursor:pointer;opacity:0.75;display:none;';
+    browserOpenBtn.textContent = '先用浏览器打开';
 
-    const authOpenBtn = document.createElement('button');
-    authOpenBtn.className = 'b3-button b3-button--outline';
-    authOpenBtn.style.cssText = 'padding:4px 14px;height:28px;cursor:pointer;opacity:0.75;';
-    authOpenBtn.textContent = '先用浏览器打开';
-
-    authEl.appendChild(authOpenBtn);
-
-    mediaContainer.append(waitingEl, authEl, dropHint);
+    // 按钮挂在占位内部，随占位一起居中；显隐由 applyPlaceholder 按状态控制
+    placeholderEl.appendChild(browserOpenBtn);
+    mediaContainer.append(placeholderEl, dropHint);
 
     return {
-        mediaContainer, dropHint, waitingEl,
-        authEl, authTitleEl, authDetailEl, authOpenBtn,
+        mediaContainer, dropHint,
+        placeholderEl, placeholderTitleEl, placeholderHintEl, browserOpenBtn,
     };
 }
