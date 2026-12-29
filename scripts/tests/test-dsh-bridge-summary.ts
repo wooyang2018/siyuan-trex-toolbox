@@ -63,20 +63,20 @@ console.log('\n\x1b[1m▸ 未接入 / 不完整 / 无法检测\x1b[0m');
     const fresh = summarizeBootstrap(base({ state: { kind: 'not-installed', target, status: { registered: false, specifier: null, resolvedDir: null } } }));
     check('未接入主按钮', fresh.primary.mode, 'install');
     check('未接入状态点', fresh.badge.tone, 'muted');
-    assert(fresh.summary.includes('需先退出'), 'DSH 在跑时提前告知要先退出');
+    assert(fresh.summary.includes('自动热启用'), 'DSH 在跑时提前告知会自动热启用', fresh.summary);
 
     const freshIdle = summarizeBootstrap(base({
         alive: { running: false, reason: '已无响应' },
         state: { kind: 'not-installed', target, status: { registered: false, specifier: null, resolvedDir: null } },
     }));
-    assert(freshIdle.summary.includes('可以直接写入'), 'DSH 没跑时说可以直接接入',
+    assert(freshIdle.summary.includes('下次启动生效'), 'DSH 没跑时说下次启动生效',
         freshIdle.summary);
-    assert(!freshIdle.summary.includes('需先退出'), '不会在没有阻碍时喊「先退出」',
+    assert(!freshIdle.summary.includes('先退出'), '不会在没有阻碍时喊「先退出」',
         freshIdle.summary);
 
     const half = summarizeBootstrap(base({ state: { kind: 'registered-only', target, status: { ...status, resolvedDir: null } } }));
     check('不完整主按钮', half.primary.label, '修复接入');
-    assert(half.summary.includes('需先退出'), '修复接入也会提前说清要先退出', half.summary);
+    assert(half.summary.includes('自动热启用'), '修复接入也会说明会自动热启用', half.summary);
     assert(!half.summary.includes('点「修复接入」重装'), '不再用一句空话占用摘要额度',
         half.summary);
 
@@ -101,7 +101,7 @@ console.log('\n\x1b[1m▸ 被拦下 / 失败 / 执行中\x1b[0m');
     const msg = '请先退出 DeepSeek Harness 再撤销接入（http://127.0.0.1:2449 仍在响应）。确认已退出可点「我已退出，继续」';
     const v = summarizeBootstrap(base({ blocked: { message: msg, mode: 'uninstall' } }));
     check('主按钮换成继续', v.primary, { label: '我已退出，继续', mode: 'uninstall', assumeClosed: true });
-    check('提示带地址', v.alert, 'DSH 正在运行（127.0.0.1:2449），请先退出再继续');
+    check('提示带地址', v.alert, 'DSH 正在运行（127.0.0.1:2449），请先退出再撤销');
 
     // 回归：被拦下的动作要原样带回，不能被归成「非安装即撤销」。
     // 之前 update 被拦后点「继续」会去撤销接入。

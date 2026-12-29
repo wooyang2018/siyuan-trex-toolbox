@@ -16,10 +16,10 @@
  * 4. **已接入就是 no-op。** 用户可能用 `link:E:/…` 直接挂着自己 checkout 里的
  *    `dsh-bundle`（开发态），重复「接入」不该把这份活链接换成插件内置快照。
  *
- * 所有写入都要求 DSH 已退出：运行中的 Host 持有已加载的插件文件，pnpm 靠改名
- * 替换目录，冲突会表现为 `EPERM`；桌面 profile 也由应用独占管理。判断「是否在运行」
- * 不看记录文件是否存在 —— 那是启动时写、退出时不删的存活广告，要看它声明的地址
- * 还在不在响应（见 {@link detectLiveness}）。
+ * DSH 0.4 起运行中的 Host 通过 HMR 热启用/热重载变化的 bundle，安装与更新
+ * 不再要求先退出；撤销仍会先拦住运行中的 Host。判断「是否在运行」不看记录文件
+ * 是否存在 —— 那是启动时写、退出时不删的存活广告，要看它声明的地址还在不在
+ * 响应（见 {@link detectLiveness}）。
  */
 export const BUNDLE_PACKAGE = 'siyuan-trex-dsh-bundle';
 
@@ -435,7 +435,7 @@ function stringBytes(text: string): number[] {
  * 不看 mtime —— 复制出来的副本时间戳必然和源不同，那个比法会永远报「有更新」。
  * 也不看 node_modules/.git：那不是包的内容。
  */
-function fingerprintDirectory(bridge: NodeBridge, dir: string): { hash: string; files: number } {
+function listContentFiles(bridge: NodeBridge, dir: string): string[] {
     const entries: string[] = [];
     const walk = (current: string, prefix: string): void => {
         const items = bridge.fs.readdirSync(current, { withFileTypes: true });
@@ -450,6 +450,12 @@ function fingerprintDirectory(bridge: NodeBridge, dir: string): { hash: string; 
     };
     walk(dir, '');
     entries.sort();
+    return entries;
+}
+
+function fingerprintDirectory(bridge: NodeBridge, dir: string): { hash: string; files: number } {
+    // 相对路径 + 文件字节：mtime 在复制后必然变化，不能作为判据。
+    const entries = listContentFiles(bridge, dir);
 
     let hash = 0x811c9dc5;
     for (const rel of entries) {
@@ -520,7 +526,6 @@ export async function updateInstalledBundle(options: BootstrapOptions): Promise<
     const bridge = resolveBridge(options);
     const resolved = resolveTarget(options);
     if (!bridge || 'reason' in resolved) return { ok: false, message: '无法定位 profile', steps };
-    const { target } = resolved;
 
     const state = detectState(options);
     if (state.kind !== 'installed' || !state.status.resolvedDir) {
@@ -550,18 +555,36 @@ export async function updateInstalledBundle(options: BootstrapOptions): Promise<
         return { ok: false, message: `插件自带的 bundle 不存在：${options.bundleSource}`, steps };
     }
 
-    // 更新会覆盖 profile 正在加载的那份文件：DSH 在跑时必须先拦住，
-    // 否则要么被 Windows 文件锁挡住、要么让它读到半份代码。
-    const blocked = await requireDshStopped(
-        options, target, resolveHome(bridge, options), '更新 bundle', record);
-    if (blocked) return { ...blocked, steps };
+    // DSH 0.4 起运行中的宿主会热重载变化的插件：不再要求先退出。
+    // 但旧版本（≤1.2.0）自身没有热重载监听，第一次切换仍需重启；
+    // 运行状态只影响提示，不影响是否执行更新。
+    const wasRunning = (await detectRunning(options)).running;
+
+    // 先复制到暂存目录的同级临时树并校验指纹，确认完整后才逐个原子换入。
+    // 中间任何失败都不会留下半套文件：原暂存副本保持原样。
+    const temp = `${staged}.next-${Date.now()}`;
+    try {
+        copyDirectory(bridge, options.bundleSource, temp);
+        const sourceHash = fingerprintDirectory(bridge, options.bundleSource).hash;
+        const tempHash = fingerprintDirectory(bridge, temp).hash;
+        if (sourceHash !== tempHash) {
+            try { bridge.fs.rmSync(temp, { recursive: true, force: true }); } catch { /* ignore */ }
+            return { ok: false, message: '更新失败：临时副本校验不一致，未触碰正在加载的文件', steps };
+        }
+        record(`restaged → ${temp}（校验一致）`);
+    } catch (error) {
+        try { bridge.fs.rmSync(temp, { recursive: true, force: true }); } catch { /* 清理失败不影响结论 */ }
+        return { ok: false, message: `更新失败：无法准备新副本（${String(error)}）`, steps };
+    }
 
     try {
-        copyDirectory(bridge, options.bundleSource, staged);
-        record(`restaged → ${staged}`);
+        commitTree(bridge, temp, staged);
+        record(`committed → ${staged}`);
     } catch (error) {
-        return { ok: false, message: `更新失败（DSH 可能还开着）：${String(error)}`, steps };
+        try { bridge.fs.rmSync(temp, { recursive: true, force: true }); } catch { /* ignore */ }
+        return { ok: false, message: `更新失败：未能原子写入暂存副本（${String(error)}）`, steps };
     }
+    try { bridge.fs.rmSync(temp, { recursive: true, force: true }); } catch { /* ignore */ }
 
     const drift = detectBundleDrift(options);
     if (!drift.available) {
@@ -571,7 +594,47 @@ export async function updateInstalledBundle(options: BootstrapOptions): Promise<
         return { ok: false, message: '已复制，但内容仍不一致（文件可能被占用），请退出 DSH 后重试', steps };
     }
     record(`verified → ${drift.files} 个文件一致`);
-    return { ok: true, message: 'bundle 已更新，重启 DeepSeek Harness 生效', steps };
+    if (!wasRunning) {
+        return { ok: true, message: 'bundle 已更新，下次启动 DeepSeek Harness 生效', steps };
+    }
+    return {
+        ok: true,
+        message: 'bundle 已更新，DSH 会自动热重载（首次从旧版切换可能需重启一次）',
+        steps,
+    };
+}
+
+/**
+ * 把临时树中的文件逐个原子换入目标目录，最后才替换 package.json。
+ *
+ * 为什么不用“先删目标再复制”：运行中的 DSH 会在 profile 变更或文件变化时
+ * 触发 HMR 重载，中间任何半套文件都会被它读到。逐个 `写临时文件 → rename`
+ * 让每个文件对读者都是完整的；`package.json` 最后提交，保证 HMR 只在其余
+ * 文件都已就位后才观察到版本变化。
+ */
+function commitTree(bridge: NodeBridge, source: string, destination: string): void {
+    const fs = bridge.fs;
+    const path = bridge.path;
+    if (!fs.existsSync(destination)) fs.mkdirSync(destination, { recursive: true });
+
+    // 先删掉目标中已不存在于新树里的旧文件，避免旧模块残留。
+    const wanted = new Set(listContentFiles(bridge, source));
+    for (const rel of listContentFiles(bridge, destination)) {
+        if (wanted.has(rel)) continue;
+        try { fs.rmSync(path.join(destination, rel), { force: true }); } catch { /* ignore */ }
+    }
+
+    const files = listContentFiles(bridge, source);
+    // package.json 最后写：它是 HMR 判断“有新版本”的信号。
+    const ordered = files.filter((f) => f !== 'package.json').concat(files.includes('package.json') ? ['package.json'] : []);
+    for (const rel of ordered) {
+        const from = path.join(source, rel);
+        const to = path.join(destination, rel);
+        fs.mkdirSync(path.dirname(to), { recursive: true });
+        const tmp = `${to}.tmp-${Date.now()}`;
+        fs.copyFileSync(from, tmp);
+        fs.renameSync(tmp, to);
+    }
 }
 
 /** 记录文件里声明的 DSH 地址（只取 origin，探测不带 token） */
@@ -819,7 +882,6 @@ export async function installToDsh(options: BootstrapOptions): Promise<StepResul
     const { target } = resolved;
 
     const bridge = resolveBridge(options)!;
-    const home = resolveHome(bridge, options);
 
     // 已接入就什么都不做：不复制、不 spawn、不覆盖用户现有的 link: 依赖
     const state = detectState(options);
@@ -833,8 +895,8 @@ export async function installToDsh(options: BootstrapOptions): Promise<StepResul
     }
     if (state.kind === 'unknown') return { ok: false, message: state.reason, steps };
 
-    const blockedInstall = await requireDshStopped(options, target, home, '接入', record);
-    if (blockedInstall) return { ...blockedInstall, steps };
+    // DSH 0.4 起运行中的宿主会热启用新加入的 bundle：不再要求先退出。
+    const wasRunning = (await detectRunning(options)).running;
 
     const executable = resolveExecutable(options);
     if (!executable) {
@@ -898,7 +960,13 @@ export async function installToDsh(options: BootstrapOptions): Promise<StepResul
     }
     record(`verified → ${after.status.resolvedDir}`);
 
-    return { ok: true, message: `已接入 profile ${target.profile}，重启 DSH 生效`, steps };
+    return {
+        ok: true,
+        message: wasRunning
+            ? `已接入 profile ${target.profile}，DSH 会自动热启用`
+            : `已接入 profile ${target.profile}，下次启动 DSH 生效`,
+        steps,
+    };
 }
 
 export async function uninstallFromDsh(options: BootstrapOptions): Promise<StepResult> {

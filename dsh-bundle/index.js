@@ -3,22 +3,31 @@
  * DeepSeek Harness web GUI.
  *
  * DeepSeek Harness announces its web entries through the official
- * `webserver/entry-url` event once, after startup settles. The token
- * authentication plugin contributes the launch-token URL by appending to the
- * entries the host passes to that event. This row only subscribes to the
- * event; it never asks the host for a URL, reads credentials, or builds one.
- * It accepts only a same-origin, same-path entry carrying exactly one non-empty
- * `token` query parameter. No acceptable entry means no record; the sidebar
- * then reports that no address is known instead of guessing a port.
+ * `webserver/entry-url` event. The token authentication plugin contributes the
+ * launch-token URL by appending to the entries the host passes to that event.
+ * This row never reads credentials or builds a URL itself: it only collects
+ * entries contributed by others and accepts a same-origin, same-path entry
+ * carrying exactly one non-empty `token` query parameter. No acceptable entry
+ * means no record; the sidebar then reports that no address is known instead
+ * of guessing a port.
  *
- * The host dispatches the event synchronously. This row defers reading the
- * entries by a microtask so it sees contributions from listeners registered
- * after it, regardless of plugin discovery order.
+ * The host dispatches the event synchronously, and WebApp dispatches it on
+ * startup only. A row loaded later (by HMR after install, enable or update)
+ * therefore misses that startup dispatch. On activation this row collects the
+ * entries once more through the same official event, using the advertised
+ * base from the official `webApp` service. Dispatching on the `webServer`
+ * subject is the same call WebApp makes; the row never calls
+ * `webServer.getOrigin()` or reads `DSH_WEB_URL`. It still subscribes to the
+ * event, so a late startup dispatch and an acquisition both land.
+ *
+ * The row defers reading the entries by a microtask so it sees contributions
+ * from listeners registered after it, regardless of plugin discovery order.
  */
 import { randomUUID } from 'node:crypto'
 import { mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 
 /**
  * Pick the entry URL for `base` from the entries contributed to
@@ -57,6 +66,110 @@ export function selectEntryUrl(entries, base) {
     return candidate.href
   }
   return null
+}
+
+/**
+ * Collect the current entry URL through the official `webserver/entry-url`
+ * event. Returns null when the host has no advertised base (WebApp not
+ * mounted or listener not yet bound), no WebServer, or no acceptable entry.
+ *
+ * @param {object} ctx Cordis plugin context
+ * @returns {{ url: string, base: string } | null}
+ */
+export function collectCurrentEntry(ctx) {
+  let base
+  try {
+    // 只通过 ctx.get() 可选访问：未声明 inject 时直接读属性会抛错。
+    const webApp = typeof ctx.get === 'function' ? ctx.get('webApp') : undefined
+    if (!webApp || typeof webApp.getAdvertisedUrl !== 'function') return null
+    base = webApp.getAdvertisedUrl()
+  } catch {
+    return null
+  }
+  if (typeof base !== 'string' || base === '') return null
+  const webServer = typeof ctx.get === 'function' ? ctx.get('webServer') : undefined
+  if (!webServer || typeof ctx.emit !== 'function') return null
+  const entries = []
+  try {
+    ctx.emit(webServer, 'webserver/entry-url', base, entries)
+  } catch {
+    return null
+  }
+  const url = selectEntryUrl(entries, base)
+  return url === null ? null : { url, base }
+}
+
+/**
+ * Ask DSH's own HMR service to notice an in-place update of this package.
+ *
+ * Profile changes (install, enable, disable) are already watched by HMR. An
+ * update of the staged package files is not — desktop profiles run with
+ * `root: []`, so nothing watches the package directory. This bridge watches
+ * only our `package.json`, which the updater commits last after every other
+ * file is in place, through the public `hmr.watchConfig()` API. That API owns
+ * the watcher and runs its refresh inside `runExclusive`, so the callback is
+ * outside our plugin's activation transaction and reconcile never nests.
+ * Reconcile evicts our changed module and starts the row again from the new
+ * files; the new activation then re-collects the current entry URL.
+ *
+ * Optional: without HMR (no profile, startup-only host) there is nothing to
+ * trigger and the bundle simply waits for the next DSH start.
+ *
+ * @param {object} ctx Cordis plugin context
+ * @param {string} packageDir directory containing this package's package.json
+ * @param {{ debounceMs?: number, logger?: { warn?: Function } }} [options]
+ * @returns {(() => void) | null} disposer, or null when HMR is unavailable
+ */
+export function watchPackageUpdates(ctx, packageDir, options = {}) {
+  // 只通过 ctx.get() 可选访问：未声明 inject 时直接读属性会抛错。
+  let hmr = options.hmr
+  try {
+    if (hmr === undefined) hmr = typeof ctx.get === 'function' ? ctx.get('hmr') : undefined
+  } catch {
+    hmr = undefined
+  }
+  if (!hmr || typeof hmr.watchConfig !== 'function' || typeof hmr.reconcileProfile !== 'function') return null
+  const logger = options.logger ?? ctx.logger
+  const file = join(packageDir, 'package.json')
+  let closed = false
+  let running = false
+  let dispose = null
+
+  try {
+    Promise.resolve(hmr.watchConfig(file, async () => {
+      if (closed || running) return
+      running = true
+      try {
+        // watchConfig already runs this callback inside runExclusive; call
+        // reconcileProfile directly instead of nesting another transaction.
+        await hmr.reconcileProfile()
+      } catch {
+        logger?.warn?.('siyuan-trex: hot reload failed')
+      } finally {
+        running = false
+      }
+    })).then((off) => {
+      if (closed) {
+        Promise.resolve()
+          .then(() => off?.())
+          .catch(() => {})
+      } else {
+        dispose = off
+      }
+    }).catch(() => {
+      logger?.warn?.('siyuan-trex: could not watch package updates')
+    })
+  } catch {
+    return null
+  }
+
+  return () => {
+    if (closed) return
+    closed = true
+    if (typeof dispose === 'function') {
+      return Promise.resolve().then(() => dispose()).catch(() => {})
+    }
+  }
 }
 
 /**
@@ -118,9 +231,14 @@ export function apply(ctx, config = {}) {
     })
   }
 
-  const cleanup = async () => {
+  const acquire = () => {
     if (disposed) return
-    disposed = true
+    const current = collectCurrentEntry(ctx)
+    if (current === null) return
+    void publish(current.url, current.base)
+  }
+
+  const cleanup = async () => {
     await writeChain
     try {
       const raw = JSON.parse(await readFile(outputFile, 'utf8'))
@@ -133,9 +251,19 @@ export function apply(ctx, config = {}) {
 
   ctx.effect(() => {
     const off = ctx.on('webserver/entry-url', onEntryUrl)
+    const stopWatching = watchPackageUpdates(ctx, dirname(fileURLToPath(import.meta.url)))
+    // HMR reloads this row after install/enable/update while the host keeps
+    // running. Collect the current URL now, since the startup dispatch is
+    // already past; a startup dispatch that arrives later still applies.
+    const activation = Promise.resolve().then(acquire).catch(() => {
+      ctx.logger?.warn?.('siyuan-trex: could not collect current web url')
+    })
     return () => {
       if (typeof off === 'function') off()
-      return cleanup()
+      if (typeof stopWatching === 'function') stopWatching()
+      // Stop new publishes synchronously, before any queued microtask runs.
+      disposed = true
+      return Promise.resolve(activation).then(cleanup)
     }
     // 记录是「我还活着」的广告，不是缓存。正常卸载时只有本实例写下的那份
     // 才删除；崩溃留下的残留由思源侧的地址探测兜底。

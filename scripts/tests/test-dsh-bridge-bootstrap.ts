@@ -12,7 +12,7 @@
  *   5. 已接入时 install 是零写入的 no-op（不覆盖用户的 link: 依赖）
  *   6. 撤销后 package.json 回到原状、暂存副本被删除
  */
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync, statSync, symlinkSync, lstatSync, unlinkSync, cpSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, existsSync, rmSync, statSync, symlinkSync, lstatSync, unlinkSync, cpSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -311,10 +311,9 @@ console.log('\n\x1b[1m▸ 「DSH 是否在运行」：看地址响应，不看�
     const locked = makeWorld({ withLock: true });
     check('lock 存在 → 运行中', (await detectRunning(locked.options)).running, true);
     const r1 = await installToDsh(locked.options);
-    check('lock 存在时拒绝', r1.ok, false);
-    assert(/退出/.test(r1.message), '提示退出 DSH');
-    check('没有调用 helper', locked.calls.length, 0);
-    check('bundles 未变', isBundleRegistered(readPkg(locked)), false);
+    check('运行中的 DSH 也允许安装（由 HMR 热启用）', r1.ok, true);
+    check('运行中安装会调用 helper', locked.calls.length > 0, true);
+    check('安装后 bundles 已登记', isBundleRegistered(readPkg(locked)), true);
     cleanup(locked);
 
     const staleRecord = makeWorld({ probe: async () => 'dead' });
@@ -325,16 +324,15 @@ console.log('\n\x1b[1m▸ 「DSH 是否在运行」：看地址响应，不看�
 
     const alive = makeWorld({ probe: async () => 'alive' });
     const r3 = await installToDsh(alive.options);
-    check('探到还在响应就拒绝', r3.ok, false);
-    assert(/仍在响应/.test(r3.message), '说明拒绝依据');
-    check('未调用 helper', alive.calls.length, 0);
+    check('探到还在响应也允许安装', r3.ok, true);
+    assert(/热启用/.test(r3.message), '说明由 DSH 热启用');
+    check('已调用 helper', alive.calls.length > 0, true);
     cleanup(alive);
 
     const unknown = makeWorld({ probe: async () => 'unknown' });
     check('判断不了 → 保守算在运行', (await detectRunning(unknown.options)).running, true);
     const r4 = await installToDsh(unknown.options);
-    check('保守拒绝', r4.ok, false);
-    assert(/我已退出，继续/.test(r4.message), '给出绕过方式');
+    check('判断不了时也允许安装', r4.ok, true);
     cleanup(unknown);
 
     const noRecord = makeWorld({ withRecord: false });
@@ -411,8 +409,8 @@ console.log('\n\x1b[1m▸ bundle 漂移：比内容指纹，不比 mtime\x1b[0m'
     cleanup(world);
 }
 
-// ── 更新也会被「DSH 在跑」拦住 ──
-console.log('\n\x1b[1m▸ 更新：DSH 在跑时必须先拦住\x1b[0m');
+// ── 运行中更新：原子提交，不触碰不完整状态 ──
+console.log('\n\x1b[1m▸ 更新：DSH 在跑时直接原子更新，不要求退出\x1b[0m');
 {
     const world = makeWorld({ dshRegisters: true, probe: async () => 'alive' });
     writeFileSync(join(world.bundleSource, 'index.js'), '// v1\n', 'utf8');
@@ -422,10 +420,13 @@ console.log('\n\x1b[1m▸ 更新：DSH 在跑时必须先拦住\x1b[0m');
     check('确实有更新', detectBundleDrift(world.options).changed, true);
 
     const blocked = await updateInstalledBundle(world.options);
-    check('DSH 在跑时更新被拒绝', blocked.ok, false);
-    check('给出可操作的下一步', /请先退出/.test(blocked.message), true);
-    check('暂存副本没被动过',
-        readFileSync(join(world.home, 'local-bundles', BUNDLE_PACKAGE, 'index.js'), 'utf8'), '// v1\n');
+    check('DSH 在跑时更新成功', blocked.ok, true);
+    check('提示会自动热重载', /热重载/.test(blocked.message), true);
+    check('暂存副本已刷新为 v2',
+        readFileSync(join(world.home, 'local-bundles', BUNDLE_PACKAGE, 'index.js'), 'utf8'), '// v2\n');
+    check('没有遗留临时副本',
+        readdirSync(join(world.home, 'local-bundles')).filter((n) => n.startsWith(`${BUNDLE_PACKAGE}.next-`)), []);
+    check('更新后内容指纹一致', detectBundleDrift(world.options).changed, false);
 
     const forced = await updateInstalledBundle({ ...world.options, assumeClosed: true });
     check('用户确认已退出后可以更新', forced.ok, true);

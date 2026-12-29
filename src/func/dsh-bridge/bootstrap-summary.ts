@@ -73,14 +73,14 @@ const runningText = (alive: DshLiveness | null): string | null => {
 };
 
 /**
- * 写 profile 之前的「要不要先退出」提示。
+ * 写 profile 时的生效提示。
  *
- * 只有确认在跑时才说「先退出」；确认没跑就明确说「可以直接接入」；
- * 探测结果没出来就什么都不说 —— 不猜。
+ * DSH 0.4 起运行中的宿主会热加载/热启用变化的 bundle，因此不再要求先退出：
+ * 确认在跑就说会热启用，确认没跑就说下次启动生效，探测结果没出来就什么都不说。
  */
 const beforeWriteText = (alive: DshLiveness | null): string | null => {
     if (!alive) return null;
-    return alive.running ? '需先退出 DSH 才能写入' : 'DSH 未运行，可以直接写入';
+    return alive.running ? 'DSH 运行中，将自动热启用' : 'DSH 未运行，下次启动生效';
 };
 
 export function summarizeBootstrap(input: SummaryInput): BootstrapSummary {
@@ -103,7 +103,6 @@ export function summarizeBootstrap(input: SummaryInput): BootstrapSummary {
                 const from = drift.installedVersion || '旧版';
                 const to = drift.sourceVersion || '新版';
                 badge = { label: '有更新', tone: 'warn' };
-                // DSH 在跑就必须先说清楚：更新会被拦，不然用户点下去才被告知「请先退出」
                 summary = join([`bundle 有更新（profile ${from} → 内置 ${to}）`, missingExe ?? runningText(alive)]);
                 primary = { label: '更新 bundle', mode: 'update', assumeClosed: false };
             } else {
@@ -115,8 +114,6 @@ export function summarizeBootstrap(input: SummaryInput): BootstrapSummary {
         }
         case 'registered-only':
             badge = { label: '接入不完整', tone: 'warn' };
-            // 修复和安装一样要写 profile，DSH 在跑就会被拦；
-            // 摘要必须先说清这点，否则用户点下去才被告知
             summary = join(['profile 里有登记但找不到包', missingExe ?? beforeWriteText(alive)]);
             primary = { label: '修复接入', mode: 'install', assumeClosed: false };
             break;
@@ -134,7 +131,7 @@ export function summarizeBootstrap(input: SummaryInput): BootstrapSummary {
     let alert: string | null = null;
     if (blocked) {
         const host = hostOf(blocked.message) ?? hostOf(alive?.reason ?? '');
-        alert = `DSH 正在运行${host ? `（${host}）` : ''}，请先退出再继续`;
+        alert = `DSH 正在运行${host ? `（${host}）` : ''}，请先退出再撤销`;
         primary = { label: '我已退出，继续', mode: blocked.mode, assumeClosed: true };
     } else if (lastError) {
         alert = shortenError(lastError);

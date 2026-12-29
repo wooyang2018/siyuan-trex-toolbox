@@ -18,9 +18,12 @@
  *   3. `dsh.profile.bundles` 里也出现这个包 —— 是 DSH 自己的 `reconcile()`
  *      写的，所以插件侧那一步只是兜底；
  *   3b. 从同一份隔离安装里启动真实 Web 宿主：bundle 被接受、`siyuan-web-url`
- *       只订阅官方入口事件就写出带 token 的记录（打印地址与记录一致），
+ *       收取入口事件并写出带 token 的记录（打印地址与记录一致），
  *       无 token 访问根地址得到 401、带记录的地址得到重定向和 cookie，
  *       且思源内核缺席不会让宿主退出或拒绝整个 bundle；
+ *   3c. 先启动不带 bundle 的真实宿主，在它运行中用 DSH 自己的 CLI 安装（add），
+ *       验证 HMR 热启用后不用重启就写出地址记录；再改暂存包，验证 HMR 热重载
+ *       并产生新的 instanceId，宿主进程始终存活。
  *   4. **remove 走得通**：pnpm remove 只认包名，传暂存目录路径会直接 exit 1
  *      （「撤销接入」报错就是这么来的），所以这里必须真跑一次撤销。
  *
@@ -31,7 +34,7 @@
  */
 import { spawn, spawnSync } from 'node:child_process';
 import {
-    cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync,
+    cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync,
 } from 'node:fs';
 import { request as httpRequest } from 'node:http';
 import { request as httpsRequest } from 'node:https';
@@ -189,6 +192,8 @@ const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
  */
 async function probeIsolatedHost() {
     const recordFile = join(dshHome, 'siyuan-web-url.json');
+    // 上一段宿主被强制结束时可能留下记录；本次只认新宿主写出的，先清掉旧记录。
+    try { rmSync(recordFile, { force: true }); } catch { /* ignore */ }
     const entry = cliEntryFor(executable);
     const args = entry ? [entry, '--profile', profile, '--no-open', '--port', '0'] : ['--profile', profile, '--no-open', '--port', '0'];
     const env = { ...process.env, DSH_HOME: dshHome };
@@ -201,6 +206,7 @@ async function probeIsolatedHost() {
     let exitCode = null;
     let exitSignal = null;
     let printedUrl = null;
+    let printCount = 0;
     const waitForExit = new Promise((resolve) => {
         child.once('exit', (code, signal) => {
             exited = true;
@@ -212,7 +218,7 @@ async function probeIsolatedHost() {
     child.stdout.on('data', (chunk) => {
         stdout = (stdout + chunk).slice(-64_000);
         const matches = stdout.match(/http:\/\/127\.0\.0\.1:\d+\/\?token=[A-Za-z0-9_\-%.~]+/g);
-        if (matches?.length) printedUrl = matches[matches.length - 1];
+        if (matches?.length) { printedUrl = matches[matches.length - 1]; printCount += matches.length; }
     });
     child.stderr.on('data', (chunk) => {
         stderr = (stderr + chunk).slice(-64_000);
@@ -306,6 +312,116 @@ async function probeIsolatedHost() {
     }
 }
 
+/**
+ * 启动一个不安装 bundle 的真实隔离宿主（HMR 打开），在它运行中安装 bundle 并更新，
+ * 验证：宿主 PID 不变、安装后自动热启用并写出 URL、更新后插件热重载（instanceId 变化）。
+ *
+ * 这是“无需重启 DSH”的端到端证明：宿主启动时 profile 里没有本包，所以它只能靠
+ * HMR 热启用；如果方案退化成“必须重启”，这里会超时拿不到记录。
+ */
+async function probeHotInstall() {
+    const recordFile = join(dshHome, 'siyuan-web-url.json');
+    const entry = cliEntryFor(executable);
+    const args = entry ? [entry, '--profile', profile, '--no-open', '--port', '0'] : ['--profile', profile, '--no-open', '--port', '0'];
+    const env = { ...process.env, DSH_HOME: dshHome };
+    if (entry || platform() === 'win32') env.ELECTRON_RUN_AS_NODE = '1';
+
+    const child = spawn(executable, args, { cwd: workDir, env, stdio: ['ignore', 'pipe', 'pipe'] });
+    let stdout = '';
+    let stderr = '';
+    let exited = false;
+    const waitForExit = new Promise((resolve) => { child.once('exit', () => { exited = true; resolve(); }); });
+    child.stdout.on('data', (chunk) => { stdout = (stdout + chunk).slice(-64_000); });
+    child.stderr.on('data', (chunk) => { stderr = (stderr + chunk).slice(-64_000); });
+
+    const waitForRecord = async (predicate, timeoutMs) => {
+        const deadline = Date.now() + timeoutMs;
+        while (Date.now() < deadline && !exited) {
+            try {
+                const raw = JSON.parse(readFileSync(recordFile, 'utf8'));
+                if (predicate(raw)) return raw;
+            } catch { /* 记录尚未生成 */ }
+            await delay(150);
+        }
+        return null;
+    };
+
+    // 宿主先就绪（无 bundle）：等端口出现
+    let ready = false;
+    const readyDeadline = Date.now() + 30_000;
+    while (Date.now() < readyDeadline && !exited) {
+        if (/dsh web: http:\/\/127\.0\.0\.1:\d+\/\?token=/.test(stdout)) { ready = true; break; }
+        await delay(150);
+    }
+    record('热安装：宿主先启动就绪（此时 profile 无本包）', ready && !exited, ready ? '宿主已打印入口' : '宿主未就绪');
+    if (!ready || exited) { try { child.kill('SIGKILL'); } catch {} return; }
+
+    // 运行中通过 DSH 自己的 CLI 安装（不是直接复制 profile）
+    const added = callHelper('add');
+    record('热安装：宿主运行中 add 成功', added.reported?.ok === true, added.reported ? `exit=${added.reported.exitCode}` : '无结果');
+
+    const saved = await waitForRecord((r) => typeof r?.url === 'string' && typeof r?.base === 'string', 25_000);
+    record('热安装：无需重启即写出地址记录', saved !== null && !exited,
+        saved !== null ? `记录已生成（base=${maskCredentials(saved.base)}）宿主仍在运行` : maskCredentials(`超时未写出记录（宿主可能未热启用）· stdout: ${stdout.trim().split(/\r?\n/).filter(Boolean).slice(-3).join(' | ')} · stderr: ${stderr.trim().split(/\r?\n/).filter(Boolean).slice(-3).join(' | ')}`));
+    if (saved) {
+        const anonymous = await httpProbe(new URL(saved.base).href).catch(() => null);
+        const authenticated = await httpProbe(saved.url).catch(() => null);
+        record('热安装：无 token 访问根地址被拒绝（401）', anonymous?.status === 401, `status=${anonymous?.status ?? '请求失败'}`);
+        record('热安装：带 token 的入口可换到重定向与 cookie',
+            authenticated !== null && authenticated.status >= 300 && authenticated.status < 400
+                && authenticated.hasLocation && authenticated.hasCookie,
+            authenticated ? `status=${authenticated.status}` : '请求失败');
+    }
+
+    // 运行中更新：往暂存副本写一个新版本号，契约要求 HMR 重新加载并产生新 instanceId。
+    if (saved) {
+        const firstInstance = saved.instanceId;
+        const pkgPath = join(staged, 'package.json');
+        const manifest = JSON.parse(readFileSync(pkgPath, 'utf8'));
+        manifest.version = `${manifest.version}-probe`;
+        // HMR 通过已加载模块的 inode/size/mtime 判断变化：改 index.js 才会触发模块替换，
+        // package.json 只作为更新完成的信号（更新器最后提交它）。
+        writeFileSync(join(staged, 'index.js'), `${readFileSync(join(staged, 'index.js'), 'utf8')}\n// probe-update\n`, 'utf8');
+        writeFileSync(pkgPath, JSON.stringify(manifest, null, 2), 'utf8');
+        const updated = await waitForRecord((r) => typeof r?.instanceId === 'string' && r.instanceId !== firstInstance, 25_000);
+        record('热更新：插件热重载并写出新记录（instanceId 变化）', updated !== null && !exited,
+            updated !== null ? '新实例已写出记录，宿主 PID 未变' : '超时未热重载');
+
+        // 禁用（从 profile 的 bundles 移除）→ 卸载本行并删记录；重新启用 → 再次记录。
+        try {
+            const manifestFile = join(profileDir, 'package.json');
+            const current = JSON.parse(readFileSync(manifestFile, 'utf8'));
+            const bundles = current.dsh.profile.bundles;
+            current.dsh.profile.bundles = bundles.filter((name) => name !== BUNDLE_PACKAGE);
+            writeFileSync(manifestFile, JSON.stringify(current, null, 2), 'utf8');
+            let disabled = false;
+            const offDeadline = Date.now() + 15_000;
+            while (Date.now() < offDeadline && !exited) {
+                if (!existsSync(recordFile)) { disabled = true; break; }
+                await delay(150);
+            }
+            record('热禁用：从 bundles 移除后本行卸载并删除记录', disabled && !exited, disabled ? '记录已清理' : '超时未卸载');
+
+            current.dsh.profile.bundles = [...bundles];
+            writeFileSync(manifestFile, JSON.stringify(current, null, 2), 'utf8');
+            const back = await waitForRecord((r) => typeof r?.url === 'string' && typeof r?.instanceId === 'string', 20_000);
+            record('热启用：重新加入 bundles 后无需重启再次写出记录', back !== null && !exited,
+                back !== null ? '记录已重建' : '超时未重建');
+        } catch (error) {
+            record('热禁用/热启用：切换 bundles 成功', false, String(error));
+        }
+    }
+    record('热安装/更新期间宿主未退出', !exited, exited ? '宿主已退出' : '仍运行');
+    record('热安装/更新日志无拒绝或错误', !/skipping profile bundle|is incompatible with dsh|Failed plugins|hot reload failed/i.test(stdout + stderr),
+        '日志检查不含 token');
+
+    if (!exited) {
+        try { child.kill('SIGTERM'); } catch { /* 已退出 */ }
+        await Promise.race([waitForExit, delay(5000)]);
+        if (!exited) { try { child.kill('SIGKILL'); } catch { /* 已退出 */ } await Promise.race([waitForExit, delay(2000)]); }
+    }
+}
+
 console.log(`\n  临时目录: ${workDir}`);
 console.log('  正在调用 helper（真实 DSH + pnpm，通常 1–5 秒）…\n');
 
@@ -329,12 +445,22 @@ const installedDir = join(profileDir, 'node_modules', BUNDLE_PACKAGE);
 record('node_modules 能解析到包', existsSync(join(installedDir, 'package.json')), installedDir);
 record('暂存副本已复制', existsSync(join(staged, 'package.json')), staged);
 
-// ── 第二步：在同一份隔离安装上启动真实 Web 宿主，验证 dsh-bundle 被接受并工作 ──
-console.log('\n  正在验证真实 DSH 0.4 Web 宿主加载 bundle（隔离 DSH_HOME，不碰当前 profile）…\n');
+// ── 第一步半：先移除，再验证「运行中安装」热启用路径 ──
+console.log('\n  正在验证运行中的宿主热安装与热更新（隔离 DSH_HOME，不碰当前 profile）…\n');
 if (added.reported?.ok === true) {
+    callHelper('remove');
+    await probeHotInstall();
+} else {
+    record('热安装：无需重启即写出地址记录', false, '跳过：add 未成功');
+}
+
+// ── 第二步：重新安装后启动真实 Web 宿主，验证启动加载路径 ──
+console.log('\n  正在验证真实 DSH 0.4 Web 宿主启动加载 bundle（隔离 DSH_HOME，不碰当前 profile）…\n');
+const reinstalled = callHelper('add');
+if (reinstalled.reported?.ok === true) {
     await probeIsolatedHost();
 } else {
-    record('隔离 Web 宿主保持运行并写出地址记录', false, '跳过：add 未成功');
+    record('隔离 Web 宿主保持运行并写出地址记录', false, '跳过：重新安装未成功');
 }
 
 // ── 第三步：remove（回归点：pnpm remove 只认包名，传路径会 exit 1）──

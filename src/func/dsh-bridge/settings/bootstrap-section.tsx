@@ -205,7 +205,7 @@ export function DshBootstrapSection(props: BootstrapSectionProps): JSX.Element {
         const profile = current.kind === 'unknown' ? '' : `「${current.target.profile}」`;
         confirm(
             '撤销接入 DSH',
-            `从 profile${profile} 移除 ${BUNDLE_PACKAGE} 的依赖与注册，并删除暂存副本。<br>不会改动你自己的 checkout。需要先退出 DeepSeek Harness。`,
+            `从 profile${profile} 移除 ${BUNDLE_PACKAGE} 的依赖与注册，并删除暂存副本。<br>不会改动你自己的 checkout。需要先退出 DeepSeek Harness（安装与更新不需要退出）。`,
             () => void start('uninstall'),
         );
     };

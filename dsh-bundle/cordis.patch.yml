@@ -38,11 +38,13 @@
         providerName: siyuan-trex
         includeDefaultRoots: true
         bundledSkillDir: !!js process.getBuiltinModule('node:path').join(process.getBuiltinModule('node:path').dirname(process.getBuiltinModule('node:module').createRequire(baseUrl).resolve('siyuan-trex-dsh-bundle/package.json')), 'skills')
-    # Subscribes to DSH's entry-url event and writes the contributed tokenized
+    # Subscribes to DSH's entry-url event and, on every activation, collects
+    # the current entry once more through the same official event using the
+    # advertised base from webApp.getAdvertisedUrl(). It writes the tokenized
     # web URL to ~/.dsh/siyuan-web-url.json. The SiYuan sidebar webview keeps
     # its own cookie jar, so it needs that URL once per launch token to sign
-    # itself in. The event fires once after startup settles; a newly loaded or
-    # updated row needs a DSH restart to receive it. See index.js for details.
+    # itself in. Installed/enabled/updated rows are reloaded by HMR in DSH
+    # 0.4; without HMR the change takes effect at the next start. See index.js.
     - id: siyuan-web-url
       name: 'siyuan-trex-dsh-bundle'
 
