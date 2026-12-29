@@ -50,7 +50,7 @@ console.log('\n\x1b[1m▸ 有更新 / 比对不了\x1b[0m');
     const v = summarizeBootstrap(base({ drift: { ...same, changed: true, sourceVersion: '1.0.1' } }));
     check('状态点', v.badge.tone, 'warn');
     check('主按钮', v.primary, { label: '更新 bundle', mode: 'update', assumeClosed: false });
-    assert(v.summary.includes('1.0.0 → 内置 1.0.1'), '摘要写出版本变化');
+    assert(v.summary.includes('1.0.0 → 1.0.1'), '摘要写出版本变化');
 
     const blind = summarizeBootstrap(base({ drift: { ...same, available: false, reason: 'x' } }));
     check('比对不了不说「已是最新」', blind.primary.mode, 'retry');
@@ -63,7 +63,7 @@ console.log('\n\x1b[1m▸ 未接入 / 不完整 / 无法检测\x1b[0m');
     const fresh = summarizeBootstrap(base({ state: { kind: 'not-installed', target, status: { registered: false, specifier: null, resolvedDir: null } } }));
     check('未接入主按钮', fresh.primary.mode, 'install');
     check('未接入状态点', fresh.badge.tone, 'muted');
-    assert(fresh.summary.includes('自动热启用'), 'DSH 在跑时提前告知会自动热启用', fresh.summary);
+    assert(fresh.summary.includes('自动生效'), 'DSH 在跑时提前告知会自动生效', fresh.summary);
 
     const freshIdle = summarizeBootstrap(base({
         alive: { running: false, reason: '已无响应' },
@@ -76,7 +76,7 @@ console.log('\n\x1b[1m▸ 未接入 / 不完整 / 无法检测\x1b[0m');
 
     const half = summarizeBootstrap(base({ state: { kind: 'registered-only', target, status: { ...status, resolvedDir: null } } }));
     check('不完整主按钮', half.primary.label, '修复接入');
-    assert(half.summary.includes('自动热启用'), '修复接入也会说明会自动热启用', half.summary);
+    assert(half.summary.includes('自动生效'), '修复接入也会说明会自动生效', half.summary);
     assert(!half.summary.includes('点「修复接入」重装'), '不再用一句空话占用摘要额度',
         half.summary);
 

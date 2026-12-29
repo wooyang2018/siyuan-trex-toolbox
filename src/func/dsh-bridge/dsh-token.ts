@@ -7,8 +7,8 @@
  *
  * `dsh-bundle` 里的 `siyuan-web-url` 行订阅 DSH 的官方入口 URL 事件，并在
  * 每次激活时用 webApp.getAdvertisedUrl() 再通过同一官方事件收集一次，把带
- * token 的地址写到 `~/.dsh/siyuan-web-url.json`（DSH 0.4 起）。宿主用了 HMR
- * 时，后装、启用或更新 bundle 都会热重载并重建记录；无 HMR 时下次启动生效。
+ * token 的地址写到 `~/.dsh/siyuan-web-url.json`。后装、启用或更新 bundle
+ * 时由宿主的 HMR 热重载并重建记录。
  * 它与本文件的读取端之间只有这一个文件契约。
  * 这里只负责读它：记录只有 0600 权限，值随进程退出即失效。
  *

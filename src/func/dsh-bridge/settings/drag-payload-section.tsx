@@ -48,7 +48,7 @@ export function DragPayloadSection(props: DragPayloadSectionProps): JSX.Element 
     return (
         <Form.Wrap
             title="拖拽载荷"
-            description="拖整块进侧栏时插入什么。模板支持 <code>{id}</code> <code>{type}</code> <code>{doc}</code> <code>{anchor}</code> <code>{selection}</code>；缺 <code>doc</code>/<code>anchor</code>/<code>selection</code> 时整段属性会省略。"
+            description="拖块进侧栏时插入的内容。模板支持 <code>{id}</code> <code>{type}</code> <code>{doc}</code> <code>{anchor}</code> <code>{selection}</code>。"
             direction="row"
         >
             <div style={{ display: 'flex', gap: '8px', 'align-items': 'center', 'flex-wrap': 'wrap' }}>
@@ -73,7 +73,7 @@ export function DragPayloadSection(props: DragPayloadSectionProps): JSX.Element 
                 <CheckboxInput checked={selectionRef()} changed={changeSelectionRef} />
                 <span>拖选区时附带块定位</span>
                 <span style={{ opacity: '0.7' }}>
-                    在选中文本后加一行引用（含 <code>selection="起-止"</code>），关掉则只发文字
+                    附带来源块和 selection 范围；关闭则只发文字
                 </span>
             </div>
         </Form.Wrap>

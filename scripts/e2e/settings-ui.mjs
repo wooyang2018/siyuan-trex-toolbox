@@ -55,7 +55,7 @@ const KEEP = argv.includes('--keep');
 /** 部署目录的上一级；浏览器模式下 siyuan.config.system.dataDir 为空，夹具用它兜底 */
 const PLUGIN_PARENT = flag('data-dir', 'E:\\Document\\SiYuan\\data');
 const OUT_DIR = join(process.cwd(), 'tmp', 'e2e');
-// 让场景能读到「插件实际内置的 bundle」版本（面板的「内置」一栏读部署目录的 dsh-bundle）
+// 让场景能读到「插件实际内置的 bundle」版本（面板的版本差异读部署目录的 dsh-bundle）
 process.env.E2E_PLUGIN_DIR = join(PLUGIN_PARENT, 'plugins', 'siyuan-trex-toolbox');
 
 /** 读文件做快照；文件不存在时返回固定标记 */

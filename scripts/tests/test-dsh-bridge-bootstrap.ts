@@ -7,7 +7,7 @@
  * 覆盖的风险点：
  *   1. bundles 注册是幂等的，不会重复插入
  *   2. 安装顺序：先暂存 → 再调安装 → 最后校验（安装失败不应注册）
- *   3. helper 的结论走 resultFile —— runCli 以 process.exit 收尾，stdout 只有 pnpm 噪音
+ *   3. helper 的结论只走 resultFile —— runCli 以 process.exit 收尾，stdout 只有 pnpm 噪音
  *   4. 「DSH 是否在运行」看地址还在不在响应，而不是记录文件是否存在
  *   5. 已接入时 install 是零写入的 no-op（不覆盖用户的 link: 依赖）
  *   6. 撤销后 package.json 回到原状、暂存副本被删除
@@ -79,7 +79,7 @@ function makeWorld(options = {}) {
     const pkgFile = join(profileDir, 'package.json');
     writeFileSync(pkgFile, JSON.stringify(pkg, null, 2), 'utf8');
     if (withLock) writeFileSync(join(profileDir, 'package.json.lock'), '{}', 'utf8');
-    // 记录文件：DSH 启动时写、崩溃才残留。以前「存在即视为在运行」，现在只看地址还响不响应
+    // 记录文件：DSH 启动时写、崩溃才残留；是否在运行只看地址还响不响应
     if (withRecord) writeFileSync(join(home, 'siyuan-web-url.json'), JSON.stringify(RECORD), 'utf8');
 
     // 插件自带的 bundle 源
@@ -134,7 +134,7 @@ function makeWorld(options = {}) {
             calls.push({ command, args, spec });
 
             if (helper === 'silent') {
-                // 旧行为：helper 被 process.exit 掐断，什么结论都没留下，stdout 只有 pnpm 的噪音
+                // helper 被 process.exit 掐断，什么结论都没留下，stdout 只有 pnpm 的噪音
                 return { status: 0, stdout: 'Lockfile is up to date\nDone in 12ms using pnpm\n', stderr: '' };
             }
             if (helper === 'fail') {
@@ -297,7 +297,7 @@ console.log('\n\x1b[1m▸ 已接入时再点「接入」：零写入\x1b[0m');
 
     const second = await installToDsh(world.options);
     check('第二次仍返回 ok', second.ok, true);
-    check('提示无需重复', /无需重复接入/.test(second.message), true);
+    check('提示无需重复', second.message, '已接入，无需重复操作');
     check('没有再次 spawn helper', world.calls.length, callsAfterFirst);
     assert(bytesAfterFirst === readFileSync(world.pkgFile, 'utf8'), 'package.json 未被改写');
     // DSH 自己注册过 bundles，兜底步骤应识别出来
@@ -325,7 +325,7 @@ console.log('\n\x1b[1m▸ 「DSH 是否在运行」：看地址响应，不看�
     const alive = makeWorld({ probe: async () => 'alive' });
     const r3 = await installToDsh(alive.options);
     check('探到还在响应也允许安装', r3.ok, true);
-    assert(/热启用/.test(r3.message), '说明由 DSH 热启用');
+    check('运行中安装只给简短结果', r3.message, '已接入 profile「desktop」');
     check('已调用 helper', alive.calls.length > 0, true);
     cleanup(alive);
 
@@ -338,6 +338,11 @@ console.log('\n\x1b[1m▸ 「DSH 是否在运行」：看地址响应，不看�
     const noRecord = makeWorld({ withRecord: false });
     check('没有记录 → 视为已退出', (await detectRunning(noRecord.options)).running, false);
     cleanup(noRecord);
+
+    const urlOnly = makeWorld();
+    writeFileSync(join(urlOnly.home, 'siyuan-web-url.json'), JSON.stringify({ url: RECORD.url }), 'utf8');
+    check('记录缺 base 时不拿 url 顶替 → 视为已退出', (await detectRunning(urlOnly.options)).running, false);
+    cleanup(urlOnly);
 
     const forced = makeWorld({ withLock: true });
     const r5 = await installToDsh({ ...forced.options, assumeClosed: true });
@@ -366,7 +371,7 @@ console.log('\n\x1b[1m▸ 负例：坏 profile、缺可执行文件都必须零�
 }
 
 // ── helper 结果协议 ──
-console.log('\n\x1b[1m▸ helper 结论：结果文件优先，stdout 只是兼容通道\x1b[0m');
+console.log('\n\x1b[1m▸ helper 结论：只认结果文件\x1b[0m');
 {
     const failed = makeWorld({ helper: 'fail' });
     const r1 = await installToDsh(failed.options);
@@ -400,7 +405,7 @@ console.log('\n\x1b[1m▸ bundle 漂移：比内容指纹，不比 mtime\x1b[0m'
     writeFileSync(join(world.bundleSource, 'index.js'), '// v2\n', 'utf8');
     check('源变了就算有更新', detectBundleDrift(world.options).changed, true);
 
-    // update 现在也走存活判定（DSH 在跑时不许覆盖它正在加载的文件），因此是 async
+    // update 需要读写文件与探测，因此是 async
     const updated = await updateInstalledBundle(world.options);
     check('一键更新成功', updated.ok, true);
     check('更新后重新一致', detectBundleDrift(world.options).changed, false);
@@ -419,9 +424,9 @@ console.log('\n\x1b[1m▸ 更新：DSH 在跑时直接原子更新，不要求�
     writeFileSync(join(world.bundleSource, 'index.js'), '// v2\n', 'utf8');
     check('确实有更新', detectBundleDrift(world.options).changed, true);
 
-    const blocked = await updateInstalledBundle(world.options);
-    check('DSH 在跑时更新成功', blocked.ok, true);
-    check('提示会自动热重载', /热重载/.test(blocked.message), true);
+    const updated = await updateInstalledBundle(world.options);
+    check('DSH 在跑时更新成功', updated.ok, true);
+    check('更新成功只给一句结果', updated.message, 'bundle 已更新');
     check('暂存副本已刷新为 v2',
         readFileSync(join(world.home, 'local-bundles', BUNDLE_PACKAGE, 'index.js'), 'utf8'), '// v2\n');
     check('没有遗留临时副本',

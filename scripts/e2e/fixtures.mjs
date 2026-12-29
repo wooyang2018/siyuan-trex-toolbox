@@ -81,7 +81,7 @@ export function makeDshHome(home, options) {
         // 拷贝会让它以为「依赖指向的不是暂存副本」而拒绝更新。
         copyBundleInto(stagedDir, bundleSource);
         if (state === 'drift') {
-            // 版本号 + 内容都要改：只改内容会出现「1.0.0 → 内置 1.0.0」这种
+            // 版本号 + 内容都要改：只改内容会出现「1.0.0 → 1.0.0」这种
             // 看着像 bug、其实是夹具自相矛盾的摘要
             const file = join(stagedDir, 'package.json');
             const pkg = JSON.parse(readFileSync(file, 'utf8'));

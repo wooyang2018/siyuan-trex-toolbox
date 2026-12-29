@@ -5,8 +5,7 @@
  * - 状态点、一句话、主按钮、「⋯」共处一行；细节进「⋯」菜单与「复制诊断信息」；
  * - 失败或被 DSH 运行拦下时，同一行的说明里多一行红字，**不新增行**；
  * - 「DSH 程序」行**常驻**，只读展示当前用的程序：不允许手填，路径只能来自
- *   系统文件选择器或自动探测。菜单只放动作，不放「显隐」（曾经把「指定 DSH
- *   程序」折叠进「⋯」，用户找不到它）。
+ *   系统文件选择器或自动探测。菜单只放动作，不提供显隐开关（路径本身常驻可见）。
  *
  * 这个文件只负责呈现与交互；「当前是什么状态、主按钮该叫什么」的判断全在
  * `bootstrap-summary.ts` 的纯函数里，那边有单测。
@@ -17,7 +16,6 @@ import { Menu, confirm, showMessage } from 'siyuan';
 import Form from '@/libs/components/Form';
 import type { DshEndpoint } from '../dsh-token';
 import {
-    BUNDLE_PACKAGE,
     detectBundleDrift,
     detectRunning,
     detectState,
@@ -155,8 +153,7 @@ export function DshBootstrapSection(props: BootstrapSectionProps): JSX.Element {
                 showMessage(result.message, 5000, 'info');
             } else if (/请先退出/.test(result.message)) {
                 // 被拦下不算失败：就地换成「我已退出，继续」，不弹错误。
-                // mode 必须原样带回 —— 早期这里写成「不是 install 就按 uninstall」，
-                // 于是「更新 bundle」被拦后点「继续」会去撤销接入。
+                // mode 必须原样带回，否则「更新 bundle」被拦后点「继续」会执行别的动作。
                 setBlocked({ message: result.message, mode });
             } else {
                 setLastError(result.message);
@@ -205,7 +202,7 @@ export function DshBootstrapSection(props: BootstrapSectionProps): JSX.Element {
         const profile = current.kind === 'unknown' ? '' : `「${current.target.profile}」`;
         confirm(
             '撤销接入 DSH',
-            `从 profile${profile} 移除 ${BUNDLE_PACKAGE} 的依赖与注册，并删除暂存副本。<br>不会改动你自己的 checkout。需要先退出 DeepSeek Harness（安装与更新不需要退出）。`,
+            `从 profile${profile} 移除接入并删除暂存副本，不影响你自己的 checkout。`,
             () => void start('uninstall'),
         );
     };
@@ -253,11 +250,7 @@ export function DshBootstrapSection(props: BootstrapSectionProps): JSX.Element {
     };
 
     const hint = (): string => {
-        const platform = hostPlatform();
-        const target = platform === 'darwin'
-            ? 'DeepSeek Harness.app'
-            : platform === 'win32' ? 'DeepSeek Harness.exe' : 'DSH 程序';
-        return `自动探测失败时点「选择程序…」，在系统对话框里选 ${target}`;
+        return '自动探测失败时点「选择程序…」';
     };
 
     /** 用系统文件选择器指定程序；选完立刻探测并把结论说清楚 */
@@ -291,7 +284,7 @@ export function DshBootstrapSection(props: BootstrapSectionProps): JSX.Element {
             if (!probe.path) {
                 showMessage('已保存，但找不到这个文件，请重新选择', 5000, 'error');
             } else if (!probe.verified) {
-                showMessage('已保存，但没在它旁边找到 resources/app.asar —— 可能不是 DSH 安装', 5000, 'info');
+                showMessage('已保存，但可能不是 DSH 安装', 5000, 'info');
             }
         } finally {
             setPicking(false);

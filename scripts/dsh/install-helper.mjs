@@ -13,16 +13,15 @@
  * 建链接，并把新依赖写进 `dsh.profile.bundles`。
  *
  * **结论为什么写文件**：`runCli` 的 `plugin` 分支是
- * `process.exit(await runPlugin(...))` —— 它后面的代码（包括「打印结果」）
- * 永远不会执行，stdout 里只有 pnpm 自己的输出。所以调用方传入 `resultFile`，
- * 本脚本在 `process.on('exit')` 里同步落盘 `{ok, exitCode}`；stdout 只作为
- * 老调用方的兼容通道。
+ * `process.exit(await runPlugin(...))` —— 它后面的代码永远不会执行，stdout
+ * 里只有 pnpm 自己的输出。所以调用方传入 `resultFile`，本脚本在
+ * `process.on('exit')` 里同步落盘 `{ok, exitCode}`。
  *
  * 用法：
  *   ELECTRON_RUN_AS_NODE=1 "<DSH 可执行文件>" dsh-install-helper.mjs '<json>'
  *
  * json: { op: 'add' | 'remove', profile: string, target: string,
- *         packageName?: string, resultFile?: string }
+ *         packageName?: string, resultFile: string }
  *
  * remove 用 packageName，add 用 target：`pnpm add` 收目录路径，`pnpm remove`
  * 只收包名，把路径交给它只会得到 exit 1。
@@ -33,43 +32,42 @@ import { dirname, join } from 'node:path'
 
 const SPEC_ARG = process.argv[2]
 
-/** 输出一行 JSON 结果，保持 stdout 只承载结果（兼容老调用方） */
-function report(payload) {
-    process.stdout.write(`${JSON.stringify(payload)}\n`)
+/** 参数或启动失败：写 stderr 并以非零码退出 */
+function fail(message, code = 2) {
+    process.stderr.write(`${message}\n`)
+    process.exit(code)
 }
 
 if (!SPEC_ARG) {
-    report({ ok: false, error: 'missing-spec', message: '需要一个 JSON 参数' })
-    process.exit(2)
+    fail('需要一个 JSON 参数')
 }
 
 let spec
 try {
     spec = JSON.parse(SPEC_ARG)
 } catch (error) {
-    report({ ok: false, error: 'bad-spec', message: String(error) })
-    process.exit(2)
+    fail(`JSON 参数无法解析：${String(error)}`)
 }
 
 const { op, profile, target, packageName, resultFile } = spec ?? {}
 if ((op !== 'add' && op !== 'remove') || typeof profile !== 'string' || !profile || typeof target !== 'string' || !target) {
-    report({ ok: false, error: 'bad-spec', message: '需要 { op: add|remove, profile, target }' })
-    process.exit(2)
+    fail('需要 { op: add|remove, profile, target }')
+}
+if (typeof resultFile !== 'string' || !resultFile) {
+    fail('需要 resultFile')
 }
 // pnpm add 收路径，pnpm remove 只收包名 —— 传路径会得到 exit 1（"Command failed"）。
 const removeTarget = typeof packageName === 'string' && packageName ? packageName : null
 if (op === 'remove' && !removeTarget) {
-    report({ ok: false, error: 'bad-spec', message: 'remove 需要 packageName（pnpm remove 只认包名）' })
-    process.exit(2)
+    fail('remove 需要 packageName（pnpm remove 只认包名）')
 }
 
 /** 结论落盘：`process.exit` 之后仍会触发 exit 事件，这里必须是同步写 */
 function writeResult(payload) {
-    if (typeof resultFile !== 'string' || !resultFile) return
     try {
         writeFileSync(resultFile, `${JSON.stringify(payload)}\n`, 'utf8')
     } catch {
-        // 结果文件写不了：调用方会退回 stdout 约定，不额外打扰用户
+        // 结果文件写不了：调用方会按「没有返回结果」处理
     }
 }
 
@@ -93,12 +91,10 @@ async function main() {
     try {
         module = await import(url)
     } catch (error) {
-        report({ ok: false, error: 'cli-unavailable', message: `${entry}: ${error}` })
-        process.exit(1)
+        fail(`${entry}: ${error}`, 1)
     }
     if (typeof module.runCli !== 'function') {
-        report({ ok: false, error: 'cli-unsupported', message: `${entry} 未导出 runCli，此 DSH 版本不支持` })
-        process.exit(1)
+        fail(`${entry} 未导出 runCli，此 DSH 版本不支持`, 1)
     }
 
     // runCli 自己解析 process.argv，所以按 launcher 的形态摆好。
@@ -108,12 +104,11 @@ async function main() {
     try {
         await module.runCli({ manageDesktopProfile: true })
     } catch (error) {
-        report({ ok: false, error: 'install-failed', message: String(error?.message ?? error) })
-        process.exit(1)
+        fail(String(error?.message ?? error), 1)
     }
     // runCli 的 plugin 分支以 process.exit 收尾，正常走不到这里；
     // 保留一行兜底输出，防止未来版本改成正常返回时调用方拿不到任何信号。
-    report({ ok: true, op, profile, target })
+    writeResult({ ok: true, exitCode: 0, op, profile })
 }
 
 await main()

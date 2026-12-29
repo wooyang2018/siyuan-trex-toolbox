@@ -2,7 +2,7 @@
 
 One bundle, four rows: DeepSeek Harness gets the SiYuan kernel's native MCP tools, the SiYuan authoring skills that explain how to use them, the tokenized web URL the SiYuan sidebar needs to open this Harness, and the reading contract for the block references SiYuan inserts. Data access stays on the kernel's own HTTP API, reachable from any MCP client through http_request — this bundle ships no tool transport of its own.
 
-The bundle targets DeepSeek Harness 0.4 (`engines.dsh: "^0.4.0-rc.1"`). A DSH 0.3 or 0.5 host refuses it at the version gate instead of loading rows that cannot work there. The install source (`~/.dsh/local-bundles/siyuan-trex-dsh-bundle`) does not follow SiYuan plugin updates by itself: use the SiYuan sidebar's "Update bundle" action. With DSH's profile HMR enabled the host reloads the changed row and re-collects the web URL; without HMR the update takes effect at the next DSH start. The first upgrade from 1.2.0 or earlier still needs one restart, because those versions do not watch for their own update.
+The bundle targets DeepSeek Harness 0.4 (`engines.dsh: "^0.4.0-rc.1"`). A DSH 0.3 or 0.5 host refuses it at the version gate instead of loading rows that cannot work there. The install source (`~/.dsh/local-bundles/siyuan-trex-dsh-bundle`) does not follow SiYuan plugin updates by itself: use the SiYuan sidebar's "Update bundle" action. With DSH's profile HMR enabled the host reloads the changed row and re-collects the web URL; without HMR the update takes effect at the next DSH start.
 
 Kernel access from the review tools needs the same endpoint as the MCP row. They send `Authorization: Token <value>` only when `SIYUAN_TOKEN` is set, so a workspace with authentication enabled works without putting the secret in a patch file.
 

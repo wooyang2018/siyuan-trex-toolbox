@@ -29,7 +29,7 @@ export let enabled = false;
 export const category: SettingCategory = 'dsh';
 export const declareSetting = {
     title: 'AI 侧边栏',
-    description: '在侧边栏嵌入 DeepSeek Harness（DSH）：拖拽选中文本或块引用进输入框、块/文档/选区右键直接发送',
+    description: '在侧边栏中使用 DeepSeek Harness，支持拖拽与右键发送。',
     toggle: { defaultEnabled: false },
     customPanel: () => (
         <DshBridgeSettingPanel

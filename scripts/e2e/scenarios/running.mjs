@@ -4,9 +4,9 @@
  * 走的是真实交互顺序，而不是先替用户想好：
  *   1. 起一个真在监听的 HTTP server，把 origin 写进 DSH 地址记录 →
  *      存活探测真的发一次 GET 得到 alive；
- *   2. 状态行必须说「DSH 运行中」（否则用户不知道有东西在拦他）；
- *   3. 点主按钮 → 被拦下，按钮就地变成「我已退出，继续」，且不多出一行；
- *   4. 点「我已退出，继续」→ 真的更新（assumeClosed 生效）。
+ *   2. 状态行必须说「DSH 运行中」并给出 bundle 版本差异；
+ *   3. 点「更新 bundle」→ 运行中直接原子更新，不要求退出；
+ *   4. 更新后状态行回到已接入、版本变为内置版本。
  */
 import { join } from 'node:path';
 
@@ -28,7 +28,7 @@ function readInstalledVersion(home) {
 }
 
 /**
- * 插件实际内置的 bundle 版本号（面板的「内置」一栏读的是部署目录的 dsh-bundle）。
+ * 插件实际内置的 bundle 版本号（面板的版本差异读的是部署目录的 dsh-bundle）。
  * 不能写死：dsh-bundle 升级（如 1.1.0 → 1.2.0）时断言要跟着走。
  * 由 `settings-ui.mjs` 通过环境变量 `E2E_PLUGIN_DIR` 传入部署目录；缺省为仓库 dsh-bundle。
  */
@@ -46,7 +46,7 @@ function readBuiltInVersion() {
 }
 
 export async function scenarioRunning(cdp, { bundleSource, work }) {
-    console.log('\n\x1b[1m▸ DSH 正在运行：被拦、就地换按钮、点继续才执行\x1b[0m');
+    console.log('\n\x1b[1m▸ DSH 正在运行：直接原子更新，不要求退出\x1b[0m');
 
     const fake = await startFakeDsh();
     const runningHome = join(work, '.dsh-running');
@@ -69,11 +69,11 @@ export async function scenarioRunning(cdp, { bundleSource, work }) {
         const builtInVersion = readBuiltInVersion();
         assert(Boolean(builtInVersion), '能读到插件内置的 bundle 版本', builtInVersion);
         check('摘要同时给出 bundle 版本差异',
-            (status?.desc ?? '').includes(`0.9.0 → 内置 ${builtInVersion}`), true);
+            (status?.desc ?? '').includes(`0.9.0 → ${builtInVersion}`), true);
         assert(panel.rows.length <= 3, '没有因为「在运行」多出一行',
             `${panel.rows.length} 行：${panel.rows.map((r) => r.title).join(' | ')}`);
 
-        // 点主按钮：这本该被存活判定拦下（先关菜单，别让它盖住按钮）
+        // 点主按钮：运行中也允许更新（先关菜单，别让它盖住按钮）
         await closeMenu(cdp);
         await sleep(200);
         resetSpawnLog();
@@ -82,29 +82,17 @@ export async function scenarioRunning(cdp, { bundleSource, work }) {
         assert(await clickPrimary(cdp, primaryLabel), `点到主按钮「${primaryLabel}」`);
         await sleep(2500);
 
-        assert(spawnLog.length === 0, '第一次点击被拦下，没有真的动 profile',
+        assert(spawnLog.length === 0, '更新不经过 helper',
             JSON.stringify(spawnLog.map((c) => c.spec?.op)));
 
-        const blockedPanel = await panelSnapshot(cdp);
-        const statusAfterBlock = blockedPanel.rows[0];
-        const blockedButton = statusAfterBlock.buttons.find((b) => !b.disabled && b.label !== '⋯');
-        check('按钮就地换成「我已退出，继续」', blockedButton?.label, '我已退出，继续');
-        assert(/请先退出|正在运行/.test(statusAfterBlock?.desc ?? ''), '状态行给出被拦的原因',
-            statusAfterBlock?.desc);
-        assert(blockedPanel.rows.length <= 3, '被拦下也没有多出一行',
-            `${blockedPanel.rows.length} 行：${blockedPanel.rows.map((r) => r.title).join(' | ')}`);
-
-        // 点「我已退出，继续」→ assumeClosed 生效，真的执行
-        const beforeVersion = readInstalledVersion(runningHome);
-        resetSpawnLog();
-        assert(await clickPrimary(cdp, '我已退出，继续'), '点到「我已退出，继续」');
-        await sleep(3000);
-
         // update 不经过 helper（它只覆盖暂存副本里的文件），所以断言「文件真的换了」
-        check('执行前 profile 里是旧版', beforeVersion, '0.9.0');
-        check('点继续之后 bundle 被真的更新了', readInstalledVersion(runningHome), builtInVersion);
+        check('运行中 bundle 被直接更新', readInstalledVersion(runningHome), builtInVersion);
 
-        assert((await panelSnapshot(cdp)).rows.length > 0, '执行完面板仍在正常渲染');
+        const after = await panelSnapshot(cdp);
+        assert(after.rows.length <= 3, '更新后没有多出一行',
+            `${after.rows.length} 行：${after.rows.map((r) => r.title).join(' | ')}`);
+        assert((after.rows[0]?.desc ?? '').includes('已接入'), '更新后状态行回到已接入',
+            after.rows[0]?.desc);
     } finally {
         await fake.close();
     }

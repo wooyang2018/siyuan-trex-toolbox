@@ -16,10 +16,10 @@
  * 4. **已接入就是 no-op。** 用户可能用 `link:E:/…` 直接挂着自己 checkout 里的
  *    `dsh-bundle`（开发态），重复「接入」不该把这份活链接换成插件内置快照。
  *
- * DSH 0.4 起运行中的 Host 通过 HMR 热启用/热重载变化的 bundle，安装与更新
- * 不再要求先退出；撤销仍会先拦住运行中的 Host。判断「是否在运行」不看记录文件
- * 是否存在 —— 那是启动时写、退出时不删的存活广告，要看它声明的地址还在不在
- * 响应（见 {@link detectLiveness}）。
+ * 运行中的 Host 通过 HMR 热启用/热重载变化的 bundle，安装与更新不要求先退出；
+ * 撤销仍会先拦住运行中的 Host。判断「是否在运行」不看记录文件是否存在 ——
+ * 那是启动时写、退出时不删的存活广告，要看它声明的地址还在不在响应
+ * （见 {@link detectLiveness}）。
  */
 export const BUNDLE_PACKAGE = 'siyuan-trex-dsh-bundle';
 
@@ -281,8 +281,7 @@ export interface ExecutableProbe {
  * 取第一个真实存在的可执行文件，优先选能确认为 DSH 安装的那个。
  *
  * 面板要 `verified`/`candidates` 用来显示结论与候选，安装流程只要那个路径 ——
- * 所以只有这一个实现，`resolveExecutable` 取它的 `.path`。两份实现曾经并存，
- * 改了一处忘另一处会让面板显示「已确认」而安装用的却是另一个。
+ * 所以只有这一个实现，`resolveExecutable` 取它的 `.path`，避免两处各判一次。
  *
  * 候选统一过 {@link executableFromSelection}：手选 / 粘贴 / 配置里存着的 `.app`
  * 都在这里落到包内的可执行文件，下游（spawn、`looksLikeDshInstall`）只见得到一种形状。
@@ -555,11 +554,6 @@ export async function updateInstalledBundle(options: BootstrapOptions): Promise<
         return { ok: false, message: `插件自带的 bundle 不存在：${options.bundleSource}`, steps };
     }
 
-    // DSH 0.4 起运行中的宿主会热重载变化的插件：不再要求先退出。
-    // 但旧版本（≤1.2.0）自身没有热重载监听，第一次切换仍需重启；
-    // 运行状态只影响提示，不影响是否执行更新。
-    const wasRunning = (await detectRunning(options)).running;
-
     // 先复制到暂存目录的同级临时树并校验指纹，确认完整后才逐个原子换入。
     // 中间任何失败都不会留下半套文件：原暂存副本保持原样。
     const temp = `${staged}.next-${Date.now()}`;
@@ -594,14 +588,7 @@ export async function updateInstalledBundle(options: BootstrapOptions): Promise<
         return { ok: false, message: '已复制，但内容仍不一致（文件可能被占用），请退出 DSH 后重试', steps };
     }
     record(`verified → ${drift.files} 个文件一致`);
-    if (!wasRunning) {
-        return { ok: true, message: 'bundle 已更新，下次启动 DeepSeek Harness 生效', steps };
-    }
-    return {
-        ok: true,
-        message: 'bundle 已更新，DSH 会自动热重载（首次从旧版切换可能需重启一次）',
-        steps,
-    };
+    return { ok: true, message: 'bundle 已更新', steps };
 }
 
 /**
@@ -641,9 +628,7 @@ function commitTree(bridge: NodeBridge, source: string, destination: string): vo
 function readPublishedBase(bridge: NodeBridge, home: string): string | null {
     try {
         const raw = JSON.parse(bridge.fs.readFileSync(bridge.path.join(home, RECORD_FILE), 'utf8'));
-        const candidate = typeof raw?.base === 'string' && raw.base
-            ? raw.base
-            : (typeof raw?.url === 'string' ? raw.url : '');
+        const candidate = typeof raw?.base === 'string' ? raw.base : '';
         if (!candidate) return null;
         try {
             return new URL(candidate).origin;
@@ -733,11 +718,10 @@ export async function detectRunning(options: BootstrapOptions): Promise<DshLiven
 /**
  * 写 profile 之前的统一闸门：DSH 在跑就拦住，返回一句可操作的提示。
  *
- * `install` / `uninstall` / `update` 三个动作都会改 profile，而 DSH 运行时
- * 要么被 Windows 文件锁挡住、要么让它读到半份代码。三处的判定与文案一度各写一遍，
- * 改动时很容易只修其中一处（`update` 就漏过检查，见 56eab28），所以收成一处。
+ * `install` / `uninstall` 会改 profile，而 DSH 运行时要么被 Windows 文件锁
+ * 挡住、要么让它读到半份代码。判定与文案收在一处，避免某个动作漏检。
  *
- * @param action 动作名，进提示文案：「接入」「撤销接入」「更新 bundle」
+ * @param action 动作名，进提示文案（如「撤销接入」）
  * @returns 需要拦住时返回失败结果；`null` 表示可以继续
  */
 async function requireDshStopped(
@@ -833,18 +817,6 @@ function runHelper(
             : { ok: false, message: `${op} 失败（DSH 退出码 ${reported.exitCode ?? exitCode ?? '未知'}）${tail(stderr) || tail(stdout)}` };
     }
 
-    // 旧 helper（不写结果文件）：只能退回 stdout 末行的 JSON 约定
-    const line = stdout.trim().split(/\r?\n/).filter(Boolean).pop();
-    if (line) {
-        try {
-            const parsed = JSON.parse(line);
-            if (parsed && typeof parsed.ok === 'boolean') {
-                return parsed.ok
-                    ? { ok: true, message: `${op} ok` }
-                    : { ok: false, message: String(parsed.message ?? parsed.error ?? 'unknown') };
-            }
-        } catch { /* 落到下面的通用错误 */ }
-    }
     return {
         ok: false,
         message: `helper 没有返回结果（退出码 ${exitCode ?? '未知'}）${tail(stderr) || tail(stdout)}`,
@@ -889,14 +861,11 @@ export async function installToDsh(options: BootstrapOptions): Promise<StepResul
         record(`already-installed → ${state.status.specifier ?? state.status.resolvedDir}`);
         return {
             ok: true,
-            message: `已接入 profile「${target.profile}」（依赖 ${state.status.specifier ?? '已解析'}），无需重复接入`,
+            message: '已接入，无需重复操作',
             steps,
         };
     }
     if (state.kind === 'unknown') return { ok: false, message: state.reason, steps };
-
-    // DSH 0.4 起运行中的宿主会热启用新加入的 bundle：不再要求先退出。
-    const wasRunning = (await detectRunning(options)).running;
 
     const executable = resolveExecutable(options);
     if (!executable) {
@@ -933,7 +902,7 @@ export async function installToDsh(options: BootstrapOptions): Promise<StepResul
     }
     record(`installed → profile ${target.profile}`);
 
-    // 3) 兜底注册：DSH 0.2.2+ 的 dsh plugin add 已经写过 bundles，这里只在缺失时补
+    // 3) 确认注册：dsh plugin add 正常会写 bundles，缺失时补上
     const pkgFile = bridge.path.join(target.profileDir, 'package.json');
     let pkg: any;
     try {
@@ -960,13 +929,7 @@ export async function installToDsh(options: BootstrapOptions): Promise<StepResul
     }
     record(`verified → ${after.status.resolvedDir}`);
 
-    return {
-        ok: true,
-        message: wasRunning
-            ? `已接入 profile ${target.profile}，DSH 会自动热启用`
-            : `已接入 profile ${target.profile}，下次启动 DSH 生效`,
-        steps,
-    };
+    return { ok: true, message: `已接入 profile「${target.profile}」`, steps };
 }
 
 export async function uninstallFromDsh(options: BootstrapOptions): Promise<StepResult> {
@@ -983,7 +946,7 @@ export async function uninstallFromDsh(options: BootstrapOptions): Promise<StepR
     if (state.kind === 'unknown') return { ok: false, message: state.reason, steps };
     if (state.kind === 'not-installed') {
         record('not-installed → 无需撤销');
-        return { ok: true, message: `profile「${target.profile}」里没有 ${BUNDLE_PACKAGE}，无需撤销`, steps };
+        return { ok: true, message: '未接入，无需撤销', steps };
     }
 
     const blockedUninstall = await requireDshStopped(options, target, home, '撤销接入', record);
@@ -1020,5 +983,5 @@ export async function uninstallFromDsh(options: BootstrapOptions): Promise<StepR
         record('staged copy removed');
     } catch { /* 副本删不掉不影响主流程 */ }
 
-    return { ok: true, message: `已从 profile ${target.profile} 撤销接入`, steps };
+    return { ok: true, message: '已撤销接入', steps };
 }

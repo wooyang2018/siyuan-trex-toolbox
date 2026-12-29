@@ -75,12 +75,12 @@ const runningText = (alive: DshLiveness | null): string | null => {
 /**
  * 写 profile 时的生效提示。
  *
- * DSH 0.4 起运行中的宿主会热加载/热启用变化的 bundle，因此不再要求先退出：
- * 确认在跑就说会热启用，确认没跑就说下次启动生效，探测结果没出来就什么都不说。
+ * 运行中的宿主会热加载/热启用变化的 bundle：确认在跑就说会自动生效，
+ * 确认没跑就说下次启动生效，探测结果没出来就什么都不说。
  */
 const beforeWriteText = (alive: DshLiveness | null): string | null => {
     if (!alive) return null;
-    return alive.running ? 'DSH 运行中，将自动热启用' : 'DSH 未运行，下次启动生效';
+    return alive.running ? 'DSH 运行中，自动生效' : 'DSH 未运行，下次启动生效';
 };
 
 export function summarizeBootstrap(input: SummaryInput): BootstrapSummary {
@@ -103,7 +103,7 @@ export function summarizeBootstrap(input: SummaryInput): BootstrapSummary {
                 const from = drift.installedVersion || '旧版';
                 const to = drift.sourceVersion || '新版';
                 badge = { label: '有更新', tone: 'warn' };
-                summary = join([`bundle 有更新（profile ${from} → 内置 ${to}）`, missingExe ?? runningText(alive)]);
+                summary = join([`bundle 有更新（${from} → ${to}）`, missingExe ?? runningText(alive)]);
                 primary = { label: '更新 bundle', mode: 'update', assumeClosed: false };
             } else {
                 badge = { label: '已接入', tone: 'ok' };
